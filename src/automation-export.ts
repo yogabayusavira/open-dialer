@@ -1,9 +1,10 @@
-export type AutomationTrigger = "lead" | "outcome" | "voicemail" | "transcribed";
+export type AutomationTrigger = "lead" | "outcome" | "voicemail" | "transcribed" | "qualified";
 export type ConditionOp = "is" | "is not" | "contains" | "is empty" | "is not empty";
 export type AutomationStep =
   | { type: "if"; field: string; op: ConditionOp; value: string }
   | { type: "say"; text: string }
   | { type: "ask"; prompt: string; field: string }
+  | { type: "ai"; system: string; assistant: string; prompt: string; field: string }
   | { type: "wait"; amount: number; unit: "minutes" | "hours" | "days" }
   | { type: "email"; to: string; subject: string; body: string }
   | { type: "sms"; text: string }
@@ -12,7 +13,9 @@ export type AutomationStep =
   | { type: "followup"; days: number };
 export type FlowNode = { id: string; step: AutomationStep | null; x: number; y: number };
 export type FlowEdge = { from: string; port: "out" | "yes" | "no"; to: string };
-export type Automation = { id: string; name: string; on: boolean; trigger: AutomationTrigger; campaigns?: string[]; outcomes?: string[]; nodes?: FlowNode[]; edges?: FlowEdge[]; steps?: AutomationStep[] };
+export type Automation = { id: string; name: string; on: boolean; trigger: AutomationTrigger; triggers?: AutomationTrigger[]; campaigns?: string[]; outcomes?: string[]; nodes?: FlowNode[]; edges?: FlowEdge[]; steps?: AutomationStep[] };
+
+export const automationTriggers = (item: Automation): AutomationTrigger[] => item.triggers?.length ? item.triggers : [item.trigger];
 
 export function flowGraph(item: Automation): { nodes: FlowNode[]; edges: FlowEdge[] } {
   if (item.nodes?.length) return { nodes: item.nodes, edges: item.edges || [] };
@@ -42,7 +45,7 @@ export function n8nTemplate(item: Automation) {
   const nodes = graph.nodes.map((node, index) => {
     const trigger = node.id === "trigger";
     const condition = node.step?.type === "if";
-    const details = trigger ? { trigger: item.trigger, campaigns: item.campaigns || [], outcomes: item.outcomes || [] } : node.step;
+    const details = trigger ? { triggers: automationTriggers(item), campaigns: item.campaigns || [], outcomes: item.outcomes || [] } : node.step;
     return {
       id: `open-dialer-${index}`, name: names.get(node.id)!, position: [node.x, node.y],
       type: trigger ? "n8n-nodes-base.manualTrigger" : condition ? "n8n-nodes-base.if" : "n8n-nodes-base.noOp",

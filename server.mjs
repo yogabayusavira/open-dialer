@@ -381,7 +381,7 @@ function appUrl(req) {
   return `http://${req.headers.host}`;
 }
 // What's switched on in Settings → Features & costs. Anything not saved yet keeps its default.
-const featureDefaults = { transcription: false, captions: true, saveTranscripts: true, ai: true, email: true, sms: true };
+const featureDefaults = { transcription: false, captions: true, saveTranscripts: true, ai: true, email: true, sms: true, incomingCalls: false };
 function features(state) {
   return { ...featureDefaults, ...(state?.settings?.features || {}) };
 }
@@ -449,14 +449,14 @@ function aiConfig(state) {
   if (process.env.OPENROUTER_API_KEY) return { provider: "openrouter", model: aiProviders.openrouter.model, key: process.env.OPENROUTER_API_KEY };
   return null;
 }
-async function aiChat(config, system, user) {
+async function aiChat(config, system, user, assistant = "") {
   const response = await fetch(aiProviders[config.provider].url, {
     method: "POST",
     headers: { authorization: `Bearer ${config.key}`, "content-type": "application/json" },
     body: JSON.stringify({
       model: config.model,
       temperature: 0.2,
-      messages: [{ role: "system", content: system }, { role: "user", content: user }],
+      messages: [...(system ? [{ role: "system", content: system }] : []), ...(assistant ? [{ role: "assistant", content: assistant }] : []), { role: "user", content: user }],
       // gpt-oss models think before answering; keep that short so replies stay fast.
       ...(config.model.startsWith("openai/gpt-oss") && config.provider === "groq" ? { reasoning_effort: "low" } : {}),
     }),
@@ -565,18 +565,20 @@ const callOutcomes = ["Interested", "Meeting booked", "Callback", "Maybe later",
 // The workspace's automations, as sent by the Automations page: a trigger (with the campaigns it listens to, none
 // meaning any) and a graph of nodes, n8n style. Each connection goes from a node's output ("out", or "yes"/"no" on an
 // If) to another node; an output can feed several nodes, and every connected branch runs.
-const automationTriggers = ["lead", "outcome", "voicemail", "transcribed"];
+const automationTriggers = ["lead", "outcome", "voicemail", "transcribed", "qualified"];
+const triggersOf = (item) => Array.isArray(item?.triggers) && item.triggers.length ? [...new Set(item.triggers.filter((trigger) => automationTriggers.includes(trigger)))] : [automationTriggers.includes(item?.trigger) ? item.trigger : "lead"];
 const conditionOps = ["is", "is not", "contains", "is empty", "is not empty"];
 const flowPorts = ["out", "yes", "no"];
 function cleanStep(step, trigger) {
-  if (step?.type === "if") return { type: "if", field: cleanText(step.field, 120), op: conditionOps.includes(step.op) ? step.op : "is", value: cleanText(step.value, 200) };
+  if (step?.type === "if") return { type: "if", field: cleanText(step.field, 180), op: conditionOps.includes(step.op) ? step.op : "is", value: cleanText(step.value, 200) };
   if (step?.type === "say" && trigger === "lead") return { type: "say", text: cleanText(step.text, 1000) };
   if (step?.type === "play" && trigger === "voicemail") return { type: "play", recordingId: /^vm_\w+$/.test(step.recordingId || "") ? step.recordingId : "" };
-  const later = trigger === "outcome" || trigger === "transcribed";
+  const later = trigger === "outcome" || trigger === "transcribed" || trigger === "qualified";
   if (step?.type === "wait" && later) return { type: "wait", amount: Math.min(365, Math.max(1, Math.round(Number(step.amount) || 1))), unit: ["minutes", "hours", "days"].includes(step.unit) ? step.unit : "days" };
   if (step?.type === "email" && later) return { type: "email", to: cleanText(step.to, 120), subject: cleanText(step.subject, 200), body: String(step.body || "").replace(/\r\n/g, "\n").slice(0, 5000) };
   if (step?.type === "sms" && later) return { type: "sms", text: String(step.text || "").replace(/\r\n/g, "\n").slice(0, 640) };
   if (step?.type === "ask" && trigger === "transcribed") return { type: "ask", prompt: cleanText(step.prompt, 1000), field: cleanText(step.field, 60) };
+  if (step?.type === "ai" && later) return { type: "ai", system: cleanText(step.system, 4000), assistant: cleanText(step.assistant, 4000), prompt: cleanText(step.prompt, 4000), field: cleanText(step.field, 60) };
   if (step?.type === "stage" && later) return { type: "stage", stage: leadStages.includes(step.stage) ? step.stage : "Follow-up" };
   if (step?.type === "followup" && later) return { type: "followup", days: Math.min(60, Math.max(0, Math.round(Number(step.days) || 0))) };
   return null;
@@ -605,7 +607,8 @@ function flowReaches(edges, start, target) {
 }
 function cleanAutomations(list) {
   return list.slice(0, 50).map((item) => {
-    const trigger = automationTriggers.includes(item?.trigger) ? item.trigger : "lead";
+    const triggers = triggersOf(item);
+    const trigger = triggers[0] || "lead";
     const graph = flowGraph(item);
     const nodes = [];
     for (const node of graph.nodes.slice(0, 60)) {
@@ -634,8 +637,9 @@ function cleanAutomations(list) {
       name: cleanText(item?.name, 80) || "Untitled automation",
       on: item?.on !== false,
       trigger,
+      triggers,
       campaigns: (Array.isArray(item?.campaigns) ? item.campaigns : []).map(campaignName).filter(Boolean).slice(0, 50),
-      ...(trigger === "outcome" || trigger === "transcribed" ? { outcomes: (Array.isArray(item?.outcomes) ? item.outcomes : []).filter((outcome) => callOutcomes.includes(outcome)) } : {}),
+      ...(triggers.some((value) => value === "outcome" || value === "transcribed") ? { outcomes: (Array.isArray(item?.outcomes) ? item.outcomes : []).filter((outcome) => callOutcomes.includes(outcome)) } : {}),
       nodes,
       edges,
     };
@@ -830,7 +834,7 @@ function base64url(value) {
   return Buffer.from(typeof value === "string" ? value : JSON.stringify(value)).toString("base64url");
 }
 // Twilio access token (a signed JWT) that lets this browser place and receive calls for one hour.
-function voiceAccessToken({ accountSid, keySid, keySecret, appSid, identity }) {
+function voiceAccessToken({ accountSid, keySid, keySecret, appSid, identity, allowIncoming = true }) {
   const now = Math.floor(Date.now() / 1000);
   const header = base64url({ alg: "HS256", typ: "JWT", cty: "twilio-fpa;v=1" });
   const payload = base64url({
@@ -839,12 +843,24 @@ function voiceAccessToken({ accountSid, keySid, keySecret, appSid, identity }) {
     sub: accountSid,
     iat: now,
     exp: now + 3600,
-    grants: { identity, voice: { incoming: { allow: true }, outgoing: { application_sid: appSid } } },
+    grants: { identity, voice: { incoming: { allow: allowIncoming }, outgoing: { application_sid: appSid } } },
   });
   const signature = createHmac("sha256", keySecret).update(`${header}.${payload}`).digest("base64url");
   return `${header}.${payload}.${signature}`;
 }
-const operatorIdentity = "operator";
+function operatorIdentity(ws) { return `od_${createHmac("sha256", encryptionKey()).update(`incoming-client:${ws}`).digest("hex").slice(0, 32)}`; }
+function incomingSignature(ws) { return createHmac("sha256", encryptionKey()).update(`incoming-route:${ws}`).digest("base64url"); }
+function incomingUrl(req, ws, endpoint) {
+  const url = new URL(`/api/twilio/voice/${endpoint}`, publicOrigin(req));
+  url.searchParams.set("ws", ws);
+  url.searchParams.set("sig", incomingSignature(ws));
+  return url;
+}
+function validTwilioSignature(req, params, connection) {
+  const payload = publicOrigin(req) + req.url + Object.keys(params).sort().map((key) => key + String(params[key])).join("");
+  const expected = createHmac("sha1", unseal(connection)).update(payload).digest("base64");
+  return safeEqual(req.headers["x-twilio-signature"] || "", expected);
+}
 function statusToken(ws, leadId) {
   return createHmac("sha256", encryptionKey()).update(`call-status:${ws}:${leadId}`).digest("base64url");
 }
@@ -907,10 +923,6 @@ function automationMatches(step, value) {
   if (step.op === "contains") return have.includes(want);
   return step.op === "is not" ? have !== want : have === want;
 }
-// {{variables}} in an email or text, filled from the lead like a script line.
-function fillTemplate(text, lead, settings, campaign) {
-  return String(text || "").replace(/\{\{\s*([^{}]+?)\s*\}\}/g, (_, name) => automationField(name.trim(), lead, settings, campaign));
-}
 // Twilio texts need +1XXXXXXXXXX; leads are stored as typed.
 function smsNumber(phone) {
   const raw = String(phone || "").trim();
@@ -941,10 +953,17 @@ async function runAutomation(item, leadId, ctx, from) {
   const state = await readState();
   const lead = state.leads.find((entry) => entry.id === leadId);
   if (!lead) return;
-  const campaign = item.campaigns?.length ? (lead.campaigns || []).find((name) => item.campaigns.includes(name)) : (lead.campaigns || [])[0] || "";
+  const campaign = ctx.campaign || (item.campaigns?.length ? (lead.campaigns || []).find((name) => item.campaigns.includes(name)) : (lead.campaigns || [])[0] || "");
+  if (ctx.campaign && item.campaigns?.length && !item.campaigns.includes(ctx.campaign)) return;
   if (campaign === undefined) return;
-  const call = ctx.sid ? state.calls.find((entry) => entry.sid === ctx.sid) : null;
+  const call = state.calls.find((entry) => entry.leadId === leadId && ((ctx.sid && entry.sid === ctx.sid) || (ctx.callId && entry.id === ctx.callId))) || null;
   const text = (call?.transcript || []).map((line) => `${line.who === "you" ? "You" : "Them"}: ${line.text}`).join("\n");
+  const outputs = { ...(ctx.outputs || {}) };
+  const callTime = call?.sid && call.at ? new Date(call.at) : null;
+  const context = { transcript: text, outcome: ctx.outcome || "", call_time: callTime && !Number.isNaN(callTime.getTime()) ? callTime.toISOString() : "" };
+  const resolveValue = (key) => key.startsWith("qualifier:") ? (key === "qualifier:__all__" ? (Object.values(ctx.qualifiers || {}).every((value) => value === true) && Object.keys(ctx.qualifiers || {}).length ? "Yes" : "No") : ctx.qualifiers?.[key.slice(10)] === true ? "Yes" : ctx.qualifiers?.[key.slice(10)] === false ? "No" : "") : key.startsWith("output:") ? String(outputs[key.slice(7)] || "") : Object.hasOwn(context, key) ? context[key] : automationField(key, view, state.campaignSettings, campaign);
+  const fill = (template) => String(template || "").replace(/\{\{\s*([^{}]+?)\s*\}\}/g, (_, key) => resolveValue(key.trim()));
+  const missing = (...templates) => templates.flatMap((template) => [...String(template || "").matchAll(/\{\{\s*(transcript|call_time|output:[^{}]+?)\s*\}\}/g)].map((match) => match[1].trim())).find((key) => !resolveValue(key));
   const view = { ...lead, details: { ...(lead.details || {}) } };
   const details = {};
   const log = [];
@@ -964,7 +983,7 @@ async function runAutomation(item, leadId, ctx, from) {
     ran.add(id);
     const step = node.step;
     if (step.type === "if") {
-      queue.push(...after(id, automationMatches(step, automationField(step.field, view, state.campaignSettings, campaign)) ? "yes" : "no"));
+      queue.push(...after(id, automationMatches(step, resolveValue(step.field)) ? "yes" : "no"));
       continue;
     }
     if (step.type === "ask") {
@@ -974,22 +993,38 @@ async function runAutomation(item, leadId, ctx, from) {
         const answer = cleanText(await aiChat(config, "You read a sales call transcript and answer one question about it. \"You\" is the caller, \"Them\" is the lead. Answer in plain words, as short as the question allows, and never invent anything the transcript doesn't say.", `Question: ${step.prompt}\n\nTranscript:\n${text}`), 500);
         details[step.field] = answer;
         view.details[step.field] = answer;
+        outputs[step.field] = answer;
       } catch (error) {
         log.push(["Automation step failed", `${item.name} · Ask AI: ${error.message}`]);
         continue;
       }
+    }
+    if (step.type === "ai") {
+      const config = aiConfig(state);
+      if (!config || !step.prompt || !step.field) { log.push(["Automation step failed", `${item.name} · AI: connect AI and complete the prompt and output field`]); continue; }
+      const absent = missing(step.system, step.prompt, step.assistant);
+      if (absent) { log.push(["Automation step failed", `${item.name} · AI: ${absent} is unavailable for this run`]); continue; }
+      try {
+        const answer = cleanText(await aiChat(config, fill(step.system), fill(step.prompt), fill(step.assistant)), 5000);
+        if (!answer) throw new Error("AI returned an empty response");
+        details[step.field] = answer;
+        view.details[step.field] = answer;
+        outputs[step.field] = answer;
+      } catch (error) { log.push(["Automation step failed", `${item.name} · AI: ${error.message}`]); continue; }
     }
     if (step.type === "stage") stage = step.stage;
     if (step.type === "followup" && !ctx.keepDue) due = businessDaysOut(step.days);
     if (step.type === "email") {
       const config = emailConfig(state);
       const to = automationField(step.to, view, state.campaignSettings, campaign);
+      const absent = missing(step.subject, step.body);
       if (blocked) log.push(["Automation email skipped", `${item.name} · ${leadLabel(lead)} is on Do not call`]);
+      else if (absent) { log.push(["Automation email skipped", `${item.name} · ${absent} is unavailable for this run`]); continue; }
       else if (!config) log.push(["Automation email skipped", `${item.name} · email isn't set up (Settings → Email)`]);
       else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) log.push(["Automation email skipped", `${item.name} · ${leadLabel(lead)} has no email address`]);
       else {
         try {
-          await sendPlainEmail(config, to, cleanText(fillTemplate(step.subject, view, state.campaignSettings, campaign), 200), fillTemplate(step.body, view, state.campaignSettings, campaign));
+          await sendPlainEmail(config, to, cleanText(fill(step.subject), 200), fill(step.body));
           log.push(["Automation email sent", `${item.name} · ${leadLabel(lead)} · ${to}`]);
         } catch (error) {
           log.push(["Automation step failed", `${item.name} · email: ${error.message}`]);
@@ -998,12 +1033,14 @@ async function runAutomation(item, leadId, ctx, from) {
     }
     if (step.type === "sms") {
       const to = smsNumber(lead.phone);
+      const absent = missing(step.text);
       if (blocked) log.push(["Automation text skipped", `${item.name} · ${leadLabel(lead)} is on Do not call`]);
+      else if (absent) { log.push(["Automation text skipped", `${item.name} · ${absent} is unavailable for this run`]); continue; }
       else if (!features(state).sms) log.push(["Automation text skipped", `${item.name} · texting is switched off (Settings → Features & costs)`]);
       else if (!state.connection?.selectedNumber || !to) log.push(["Automation text skipped", `${item.name} · no Twilio number or lead phone`]);
       else {
         try {
-          await twilioRequest(state.connection, "/Messages.json", { To: to, From: state.connection.selectedNumber, Body: fillTemplate(step.text, view, state.campaignSettings, campaign).slice(0, 1600) });
+          await twilioRequest(state.connection, "/Messages.json", { To: to, From: state.connection.selectedNumber, Body: fill(step.text).slice(0, 1600) });
           log.push(["Automation text sent", `${item.name} · ${leadLabel(lead)} · ${to}`]);
         } catch (error) {
           log.push(["Automation step failed", `${item.name} · text: ${error.message}`]);
@@ -1013,7 +1050,7 @@ async function runAutomation(item, leadId, ctx, from) {
     if (step.type === "wait") {
       const next = after(id);
       if (next.length) {
-        const wait = { id: `job_${Date.now()}_${randomBytes(3).toString("hex")}`, automationId: item.id, leadId, next, ctx: { outcome: ctx.outcome || "", sid: ctx.sid || "" }, runAt: Date.now() + Math.max(1, step.amount) * (waitMs[step.unit] || waitMs.days) };
+        const wait = { id: `job_${Date.now()}_${randomBytes(3).toString("hex")}`, automationId: item.id, leadId, next, ctx: { outcome: ctx.outcome || "", sid: ctx.sid || "", callId: ctx.callId || "", outputs: { ...outputs } }, runAt: Date.now() + Math.max(1, step.amount) * (waitMs[step.unit] || waitMs.days) };
         waits.push(wait);
         log.push(["Automation waiting", `${item.name} · ${leadLabel(lead)} · until ${new Date(wait.runAt).toLocaleString("en-US")}`]);
       }
@@ -1037,7 +1074,7 @@ async function runAutomation(item, leadId, ctx, from) {
 async function runTrigger(trigger, leadId, ctx) {
   const state = await readState();
   for (const item of state.automations || []) {
-    if (!item.on || item.trigger !== trigger || (item.outcomes?.length && !item.outcomes.includes(ctx.outcome))) continue;
+    if (!item.on || !triggersOf(item).includes(trigger) || ((trigger === "outcome" || trigger === "transcribed") && item.outcomes?.length && !item.outcomes.includes(ctx.outcome))) continue;
     await runAutomation(item, leadId, ctx);
   }
 }
@@ -1289,6 +1326,43 @@ createServer(async (req, res) => {
 setInterval(() => void runDueJobs().catch((error) => console.error(`[open-dialer] ${error.message}`)), 60_000);
 
 async function route(req, res, url) {
+    if (["/api/twilio/voice/incoming", "/api/twilio/voice/incoming-status", "/api/twilio/voice/incoming-result"].includes(url.pathname) && req.method === "POST") {
+      const ws = url.searchParams.get("ws") || "";
+      if (!ws || !safeEqual(url.searchParams.get("sig") || "", incomingSignature(ws))) return json(res, 403, { error: "Invalid incoming call route." });
+      requestContext.getStore().ws = ws;
+      const params = await getFormBody(req);
+      const state = await readState();
+      if (!state.connection || !validTwilioSignature(req, params, state.connection) || params.AccountSid !== state.connection.accountSid) return json(res, 403, { error: "Invalid Twilio signature." });
+      if (url.pathname === "/api/twilio/voice/incoming") {
+        if (!features(state).incomingCalls) return json(res, 403, { error: "Incoming calls are switched off." });
+        const sid = String(params.CallSid || "");
+        if (!/^CA[0-9a-f]{32}$/i.test(sid) || !state.connection.selectedNumber || phoneKey(params.To) !== phoneKey(state.connection.selectedNumber)) return json(res, 400, { error: "Unknown incoming number or call." });
+        const from = cleanText(params.From, 40) || "Unknown caller";
+        await updateState((fresh) => {
+          if (fresh.calls.some((call) => call.direction === "incoming" && call.sid === sid)) return false;
+          const key = phoneKey(from);
+          const matches = key ? fresh.leads.filter((lead) => phoneKey(lead.phone) === key) : [];
+          fresh.calls.unshift({ id: `incoming_${sid}`, sid, direction: "incoming", callerNumber: from, leadId: matches.length === 1 ? matches[0].id : "", outcome: "Incoming", note: "", at: new Date().toISOString() });
+        });
+        const status = incomingUrl(req, ws, "incoming-status").toString();
+        const result = incomingUrl(req, ws, "incoming-result").toString();
+        return twiml(res, `<?xml version="1.0" encoding="UTF-8"?><Response><Dial answerOnBridge="true" timeout="30" action="${escapeXml(result)}" method="POST"><Client statusCallback="${escapeXml(status)}" statusCallbackMethod="POST" statusCallbackEvent="initiated ringing answered completed">${escapeXml(operatorIdentity(ws))}</Client></Dial></Response>`);
+      }
+      const sid = String(url.pathname.endsWith("incoming-result") ? params.CallSid : params.ParentCallSid || "");
+      const status = String(url.pathname.endsWith("incoming-result") ? params.DialCallStatus : params.CallStatus || "");
+      await updateState((fresh) => {
+        const call = fresh.calls.find((item) => item.direction === "incoming" && item.sid === sid);
+        if (!call) return false;
+        const answered = ["answered", "in-progress", "completed"].includes(status);
+        const missed = ["no-answer", "busy", "failed", "canceled"].includes(status);
+        if (answered) call.outcome = "Answered";
+        else if (missed && call.outcome !== "Answered") call.outcome = "Missed";
+        else return false;
+        const duration = Number(params.DialCallDuration || params.CallDuration || 0);
+        if (duration > 0) call.seconds = Math.max(call.seconds || 0, duration);
+      });
+      return url.pathname.endsWith("incoming-result") ? twiml(res, '<?xml version="1.0" encoding="UTF-8"?><Response></Response>') : json(res, 200, {});
+    }
     if (url.pathname === "/api/twilio/voice/connect" && req.method === "GET") {
       const leadId = url.searchParams.get("leadId");
       const ws = voiceTokenWorkspace(url.searchParams.get("token"), leadId);
@@ -1511,7 +1585,7 @@ async function route(req, res, url) {
     const ownerOnly = [
       ["POST", /^\/api\/twilio\/(validate|connection)$/], ["DELETE", /^\/api\/twilio\/connection$/], ["PATCH", /^\/api\/twilio\/connection$/], ["GET", /^\/api\/twilio\/account-check$/],
       ["PATCH", /^\/api\/settings$/], ["PUT", /^\/api\/settings\/fields$/], ["POST", /^\/api\/leads\/(import|delete|assign)$/], ["DELETE", /^\/api\/leads\/[^/]+$/], ["DELETE", /^\/api\/dnc\/[^/]+$/], ["POST", /^\/api\/dnc$/],
-      ["PUT", /^\/api\/campaigns\/script$/], ["POST", /^\/api\/campaigns\/script-pdf$/], ["DELETE", /^\/api\/campaigns\/script-pdf$/], ["PUT", /^\/api\/automations$/], ["PATCH", /^\/api\/settings\/features$/], ["PUT", /^\/api\/email\/settings$/], ["DELETE", /^\/api\/email\/settings$/], ["POST", /^\/api\/email\/test$/], ["POST", /^\/api\/voicemails$/], ["PATCH", /^\/api\/voicemails\/[^/]+$/], ["DELETE", /^\/api\/voicemails\/[^/]+$/],
+      ["PUT", /^\/api\/campaigns\/script$/], ["POST", /^\/api\/campaigns\/script-pdf$/], ["DELETE", /^\/api\/campaigns\/script-pdf$/], ["PUT", /^\/api\/automations$/], ["GET", /^\/api\/twilio\/incoming-setup$/], ["PATCH", /^\/api\/settings\/features$/], ["PUT", /^\/api\/email\/settings$/], ["DELETE", /^\/api\/email\/settings$/], ["POST", /^\/api\/email\/test$/], ["POST", /^\/api\/voicemails$/], ["PATCH", /^\/api\/voicemails\/[^/]+$/], ["DELETE", /^\/api\/voicemails\/[^/]+$/],
       ["POST", /^\/api\/team$/], ["PATCH", /^\/api\/team\/[^/]+$/], ["DELETE", /^\/api\/team\/[^/]+$/], ["PATCH", /^\/api\/workspace$/],
       ["PUT", /^\/api\/ai\/settings$/], ["DELETE", /^\/api\/ai\/settings$/], ["POST", /^\/api\/ai\/(preview|forget)$/],
     ];
@@ -1669,7 +1743,7 @@ async function route(req, res, url) {
       return json(res, 201, lead);
     }
     if (url.pathname === "/api/campaigns/script" && req.method === "PUT") {
-      const { campaign, script, variables, value, clean, pinned, transcribe, scriptId, scriptName, activate, remove } = await getBody(req);
+      const { campaign, script, variables, value, clean, pinned, transcribe, bookingCriteria, scriptId, scriptName, activate, remove } = await getBody(req);
       const name = campaignName(campaign);
       if (!name) return json(res, 400, { error: "Choose a campaign." });
       // What one won deal in this campaign is worth; blank clears it.
@@ -1710,6 +1784,7 @@ async function route(req, res, url) {
       else if (amount !== undefined) state.campaignSettings[name].value = amount;
       // Lead details shown first on the call screen for this campaign, in the order they were pinned.
       if (typeof transcribe === "boolean") state.campaignSettings[name].transcribe = transcribe;
+      if (Array.isArray(bookingCriteria)) state.campaignSettings[name].bookingCriteria = [...new Set(bookingCriteria.map((item) => cleanText(item, 160)).filter(Boolean))].slice(0, 12);
       if (Array.isArray(pinned)) state.campaignSettings[name].pinned = [...new Set(pinned.map((label) => cleanText(label, 60)).filter(Boolean))].slice(0, 6);
       // AI cleanup per variable: an example (raw → how you'd say it) and notes. Turning one off drops its saved versions.
       if (clean && typeof clean === "object" && !Array.isArray(clean)) {
@@ -1726,6 +1801,10 @@ async function route(req, res, url) {
     if (url.pathname === "/api/automations" && req.method === "PUT") {
       const { automations } = await getBody(req);
       if (!Array.isArray(automations)) return json(res, 400, { error: "Send the automations list." });
+      for (const item of automations) {
+        const triggers = triggersOf(item);
+        if (!triggers.length || flowGraph(item).nodes.some((node) => node.id !== "trigger" && triggers.some((trigger) => !cleanStep(node.step, trigger)))) return json(res, 400, { error: "Some actions aren't available for every selected trigger. Remove the incompatible action or trigger first." });
+      }
       const saved = await updateState((state) => {
         state.automations = cleanAutomations(automations);
         activity(state, "Automations saved", `${state.automations.length}`);
@@ -1787,7 +1866,7 @@ async function route(req, res, url) {
       if (!call || !findLead(state, call.leadId)) return json(res, 404, { error: "That call isn't running anymore." });
       if (!call.leadLegSid) return json(res, 409, { error: "The lead's side hasn't picked up yet. Wait for the beep, then drop it." });
       const name = campaignName(campaign);
-      const played = (state.automations || []).some((item) => item.on && item.trigger === "voicemail" && (!item.campaigns?.length || item.campaigns.includes(name)) && flowGraph(item).nodes.some(({ step }) => step && step.type === "play" && step.recordingId === recordingId));
+      const played = (state.automations || []).some((item) => item.on && triggersOf(item).includes("voicemail") && (!item.campaigns?.length || item.campaigns.includes(name)) && flowGraph(item).nodes.some(({ step }) => step && step.type === "play" && step.recordingId === recordingId));
       const recording = played && state.voicemails.find((entry) => entry.id === recordingId);
       if (!recording) return json(res, 400, { error: "This campaign has no voicemail for this lead. Add a Voicemail dropped automation in Automations." });
       const audio = new URL("/api/twilio/voice/voicemail", publicOrigin(req));
@@ -2060,6 +2139,19 @@ async function route(req, res, url) {
       await writeState(state);
       return json(res, 204, {});
     }
+    if (url.pathname === "/api/qualifiers" && req.method === "POST") {
+      const { leadId, campaign, answers } = await getBody(req);
+      const state = await readState();
+      const lead = findLead(state, leadId);
+      if (!lead) return json(res, 404, { error: "Lead not found." });
+      const criteria = state.campaignSettings[campaign]?.bookingCriteria || [];
+      if (!lead.campaigns?.includes(campaign) || !criteria.length || !answers || criteria.some((item) => typeof answers[item] !== "boolean")) return json(res, 400, { error: "Answer every current qualifier for this campaign." });
+      const qualifiers = Object.fromEntries(criteria.map((item) => [item, answers[item]]));
+      lead.qualifiers = { ...(lead.qualifiers || {}), [campaign]: { answers: qualifiers, at: new Date().toISOString() } };
+      await writeState(state);
+      await runTrigger("qualified", lead.id, { campaign, qualifiers }).catch((error) => console.error(`[open-dialer] ${error.message}`));
+      return json(res, 200, { saved: true });
+    }
     if (url.pathname === "/api/calls/record" && req.method === "POST") {
       const { leadId, outcome, note, followUpAt, callId } = await getBody(req);
       const state = await readState();
@@ -2083,11 +2175,11 @@ async function route(req, res, url) {
       if (call.note) lead.note = call.note;
       activity(state, "Call outcome recorded", `${leadLabel(lead)} · ${outcome}`, lead.id);
       // The newest transcribed call of this lead waits for its outcome before "Call transcribed" automations run.
-      const heard = state.calls.find((item) => item.sid && item.leadId === lead.id && item.transcribing && !item.loggedOutcome);
+      const heard = source ? (source.transcribing && !source.loggedOutcome ? source : null) : !callId ? state.calls.find((item) => item.sid && item.leadId === lead.id && item.transcribing && !item.loggedOutcome) : null;
       if (heard) heard.loggedOutcome = outcome;
       await writeState(state);
       // "Call outcome logged" automations: stage and follow-up steps land before the page refreshes.
-      if (outcome !== "Do not call") await runTrigger("outcome", lead.id, { outcome, keepDue: Boolean(followUp) }).catch((error) => console.error(`[open-dialer] ${error.message}`));
+      if (outcome !== "Do not call") await runTrigger("outcome", lead.id, { outcome, callId: source?.id || call.id, keepDue: Boolean(followUp) }).catch((error) => console.error(`[open-dialer] ${error.message}`));
       if (heard?.transcriptDone) runTranscribedLater(heard.sid);
       return json(res, 201, call);
     }
@@ -2343,6 +2435,14 @@ async function route(req, res, url) {
         countries: { US: country(us) },
       });
     }
+    if (url.pathname === "/api/twilio/incoming-setup" && req.method === "GET") {
+      const state = await readState();
+      if (!features(state).incomingCalls) return json(res, 409, { error: "Turn on incoming calls in Settings first." });
+      if (!state.connection?.selectedNumber) return json(res, 409, { error: "Connect Twilio and select a number first." });
+      const voiceUrl = incomingUrl(req, currentWorkspace(), "incoming");
+      if (voiceUrl.protocol !== "https:" || /^(localhost|127\.0\.0\.1|\[::1\])$/i.test(voiceUrl.hostname)) return json(res, 409, { error: "Start Open Dialer with its public HTTPS tunnel before setting up incoming calls." });
+      return json(res, 200, { number: state.connection.selectedNumber, voiceUrl: voiceUrl.toString() });
+    }
     if (url.pathname === "/api/twilio/token" && req.method === "POST") {
       const state = await readState();
       const connection = state.connection;
@@ -2368,7 +2468,7 @@ async function route(req, res, url) {
         Object.assign(fresh.connection, { apiKeySid: connection.apiKeySid, apiKeySecret: connection.apiKeySecret, twimlAppSid: connection.twimlAppSid, twimlAppVoiceUrl: connection.twimlAppVoiceUrl });
       });
       const keySecret = unseal(connection.apiKeySecret);
-      return json(res, 200, { token: voiceAccessToken({ accountSid: connection.accountSid, keySid: connection.apiKeySid, keySecret, appSid: connection.twimlAppSid, identity: operatorIdentity }) });
+      return json(res, 200, { token: voiceAccessToken({ accountSid: connection.accountSid, keySid: connection.apiKeySid, keySecret, appSid: connection.twimlAppSid, identity: operatorIdentity(currentWorkspace()), allowIncoming: isOwner() && features(state).incomingCalls }) });
     }
     if (url.pathname === "/api/calls/browser-start" && req.method === "POST") {
       const { leadId, campaign } = await getBody(req);
