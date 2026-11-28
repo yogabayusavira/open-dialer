@@ -860,6 +860,8 @@ function screenFromHash(): Screen {
 
 function App() {
   const [screen, setScreen] = useState<Screen>(screenFromHash);
+  const [localSetup, setLocalSetup] = useState(() => { try { return localStorage.getItem("open-dialer-local-setup") === "yes"; } catch { return false; } });
+  const changeLocalSetup = (local: boolean) => { setLocalSetup(local); try { localStorage.setItem("open-dialer-local-setup", local ? "yes" : "no"); } catch { /* private mode */ } };
   const [selectedId, setSelectedId] = useState<string | null>(() => hashParts().lead);
   useEffect(() => {
     const hash = `#${screenHashes[screen]}${screen === "queue" && selectedId ? `/${encodeURIComponent(selectedId)}` : ""}`;
@@ -1511,7 +1513,7 @@ function App() {
             onNotice={setNotice}
             onAddLead={() => setShowLeadForm(true)}
             onGuide={openSetup}
-            setup={(() => { const required = setupSteps(state).filter((step) => !step.optional); return { done: required.filter((step) => step.done).length, total: required.length }; })()}
+            setup={(() => { const required = setupSteps(state, localSetup).filter((step) => !step.optional); return { done: required.filter((step) => step.done).length, total: required.length }; })()}
             onAddTask={(lead) => setTaskDialog({ leadId: lead.id })}
             onOpenPdf={setPdfFor}
             onEditScript={(name) => editCampaign(name)}
@@ -1640,6 +1642,8 @@ function App() {
             key={settingsPage?.key}
             initialPage={settingsPage?.page}
             onTour={setTourAt}
+            localSetup={localSetup}
+            onLocalSetup={changeLocalSetup}
             lightMode={lightMode}
             onTheme={setLightMode}
             onOpenLead={(id) => { setSelectedId(id); setScreen("queue"); }}
@@ -1726,7 +1730,7 @@ function App() {
       }} />}
       {bookingCheck && <BookingChecklist lead={bookingCheck.lead} campaign={bookingCheck.campaign} criteria={bookingCheck.criteria} onClose={() => setBookingCheck(null)} onBook={() => { const url = state.settings?.bookingUrl; if (!url) return showError("Add your Calendly or Cal.com link first: Settings → General → Booking link."); setBookingCheck(null); void openBooking(url, bookingCheck.lead.name).catch((error) => showError(error instanceof Error ? error.message : "Couldn't open the booking page.")); }} />}
       {editLead && <LeadForm lead={editLead} campaigns={campaigns} fields={state.settings?.fields} onClose={() => setEditLead(null)} onSaved={async () => { setEditLead(null); await refresh(); setNotice("Lead updated."); }} onDeleted={async () => { const name = leadLabel(editLead); setEditLead(null); if (selectedId === editLead.id) setSelectedId(null); await refresh(); setNotice(`${name} deleted.`); }} />}
-      {tourAt !== null && <SetupTour steps={setupSteps(state)} start={tourAt} onScreen={setScreen} onClose={() => setTourAt(null)} />}
+      {tourAt !== null && <SetupTour steps={setupSteps(state, localSetup)} start={tourAt} onScreen={setScreen} onClose={() => setTourAt(null)} />}
     </main>
   );
 }
@@ -1741,7 +1745,7 @@ function Unibox({ messages, leads, onOpenLead, onSetup }: { messages: NonNullabl
   </section>;
 }
 
-function IncomingSetup() {
+function IncomingSetup({ localSetup }: { localSetup: boolean }) {
   const [setup, setSetup] = useState<{ number: string; voiceUrl: string; smsUrl: string } | null>(null);
   const [error, setError] = useState("");
   return <details className="incoming-setup" onToggle={(event) => { if (!event.currentTarget.open) return; setError(""); void api<{ number: string; voiceUrl: string; smsUrl: string }>("/api/twilio/incoming-setup").then(setSetup).catch((cause) => setError(cause instanceof Error ? cause.message : "Could not load the setup.")); }}>
@@ -1752,13 +1756,13 @@ function IncomingSetup() {
       {error ? <p className="form-error" role="alert">{error} If the app was updated while running, restart Open Dialer and refresh this page, then try again.</p> : setup ? <div className="incoming-setup__addresses"><label>Voice webhook for {setup.number}<input readOnly value={setup.voiceUrl} onFocus={(event) => event.currentTarget.select()} /></label><label>Incoming message webhook for {setup.number}<input readOnly value={setup.smsUrl} onFocus={(event) => event.currentTarget.select()} /></label></div> : <p>Loading your webhook addresses…</p>}
       <h3>Connect your number</h3>
       <ol>
-        <li>Keep Open Dialer and its startup window running. If you're running it on this computer, start it with <b>Start Open Dialer.bat</b> so Twilio can reach it through the tunnel.</li>
+        {localSetup ? <li>Keep Open Dialer and its startup window running. Start it with <b>Start Open Dialer.bat</b> so Twilio can reach it through the tunnel.</li> : <li>Keep your Open Dialer server and its public HTTPS address available so Twilio can reach it.</li>}
         <li>Open <a href="https://console.twilio.com/us1/develop/phone-numbers/manage/incoming" target="_blank" rel="noreferrer">your Twilio numbers <ExternalLink size={13} aria-hidden="true" /></a> and select the same number shown above.</li>
         <li>In its voice configuration, set the incoming call handler to <b>Webhook</b>, paste the <b>Voice webhook</b> address above, and choose <b>HTTP POST</b>. Save the change.</li>
         <li>To receive texts in Unibox, find the number's messaging configuration and set its incoming message handler to <b>Webhook</b>. Paste the <b>Incoming message webhook</b> address above, choose <b>HTTP POST</b>, and save. If your number uses a Messaging Service, check its inbound routing too.</li>
         <li>Return to <b>Calls</b> and check that it says <b>Listening in this browser</b>. If not, choose <b>Listen for calls</b>. Keep the browser open and call your Twilio number from another phone to test it.</li>
       </ol>
-      <p><b>After restarting:</b> a temporary tunnel address can change. If it does, copy both new addresses above into Twilio again. Calls and texts won't reach Open Dialer while the server or its public connection is offline.</p>
+      {localSetup ? <p><b>After restarting:</b> a temporary tunnel address can change. If it does, copy both new addresses above into Twilio again. Calls and texts won't reach Open Dialer while your computer or tunnel is offline.</p> : <p>If your public address changes, update both webhook addresses in Twilio. Calls and texts won't reach Open Dialer while the server or its public connection is offline.</p>}
     </div>
   </details>;
 }
@@ -5547,7 +5551,7 @@ type SetupStep = { done: boolean; title: string; body: string; target: GuideTarg
 
 // The setup steps, used by the checklist and the guided tour. Owners set up calling for their company; callers only
 // need their leads and a first call. Optional steps never hold back "set up", since plenty of people call alone.
-function setupSteps(state: State): SetupStep[] {
+function setupSteps(state: State, localSetup: boolean): SetupStep[] {
   const realCalls = state.calls.filter((call) => call.outcome !== "In progress" || "sid" in call);
   const firstCall: SetupStep = { done: realCalls.length > 0, title: "Make your first call", body: "Pick a campaign and press Start calling. The lead's details and script sit under the phone number; hover any detail and click the pin to keep it at the top for the whole campaign. After the call, log the outcome and the next lead comes up on its own.", target: "queue", action: "Open Dialer", screen: "queue", spot: "start-calling" };
   if (state.me.role !== "owner")
@@ -5565,7 +5569,7 @@ function setupSteps(state: State): SetupStep[] {
     { done: Boolean(state.connection), title: "Choose how you take calls", body: "\"In this app\" plays calls through your browser: use a headset and allow the microphone. You can switch to Zoiper or your phone here instead.", target: "settings", action: "Open Settings", screen: "settings", spot: "answer-on,twilio" },
     // Optional: whether Twilio can reach the app depends on the address it was opened at (localhost never counts),
     // so as a required step it flickered and could never tick off for good.
-    { done: Boolean(state.callbackReachable), title: "Start Open Dialer the easy way", body: "On your computer, always start with Start Open Dialer.bat. It opens Docker Desktop and the local database, builds the app, and opens the tunnel Twilio needs to reach you. Keep its window open while you call. A hosted copy needs none of this.", target: null, action: "", optional: true },
+    ...(localSetup ? [{ done: Boolean(state.callbackReachable), title: "Start Open Dialer the easy way", body: "On your computer, start with Start Open Dialer.bat. It starts the app and opens a tunnel for Twilio. Keep its window open while you call.", target: null, action: "", optional: true }] : []),
     { done: state.leads.length > 0, title: "Add your leads", body: "New campaign: name it and write the script first, then import its CSV. Match the columns; only a phone number is required. Leads → Import CSV works too.", target: "campaigns", action: "Open Campaigns", screen: "campaigns", spot: "new-campaign" },
     { done: scripts, title: "Set up each campaign", body: "Settings on a campaign card, or Campaigns → Scripts in the sidebar for every campaign's script at a glance. General: what a won deal is worth. Script: type {{name}} or ((NAME)) where lead details go, or use the Variable button. Variables: what fills each one, with real examples from your leads, and Clean with AI to make messy values sound natural.", target: "campaigns", action: "Open Campaigns", optional: true, screen: "campaigns", spot: "campaign-settings,new-campaign" },
     { done: Boolean(state.settings?.fields?.length), title: "Add custom fields", body: "Extra details your team fills in on every lead, like Territory. They show on each lead's form, in the CSV import, and as script variables.", target: "settings", action: "Open Settings", optional: true, screen: "settings", spot: "settings-fields" },
@@ -5600,9 +5604,8 @@ function Roadmap() {
 }
 
 // The checklist (Settings → Setup): what's done, plus the guided tour, from the start or from any step.
-function SetupChecklist({ state, onTour }: { state: State; onTour: (step: number) => void }) {
-  const [local, setLocal] = useState(() => { try { return localStorage.getItem("open-dialer-local-setup") === "yes"; } catch { return false; } });
-  const steps = setupSteps(state);
+function SetupChecklist({ state, onTour, local, onLocal }: { state: State; onTour: (step: number) => void; local: boolean; onLocal: (local: boolean) => void }) {
+  const steps = setupSteps(state, local);
   const required = steps.filter((step) => !step.optional);
   const done = required.filter((step) => step.done).length;
   return (
@@ -5610,7 +5613,8 @@ function SetupChecklist({ state, onTour }: { state: State; onTour: (step: number
       <span className="panel-kicker">Getting started</span>
       <h2>Setup</h2>
       <p>{done === required.length ? "Everything you need is set up. Take the tour any time for a refresher." : `${done} of ${required.length} done. Each step ticks itself off once it's finished.`}</p>
-      <label className="setup-local"><input type="checkbox" checked={local} onChange={(event) => { setLocal(event.target.checked); try { localStorage.setItem("open-dialer-local-setup", event.target.checked ? "yes" : "no"); } catch { /* private mode */ } }} /> I'm running this locally</label>
+      <label className="setup-local"><input type="checkbox" checked={local} onChange={(event) => onLocal(event.target.checked)} /> I'm running Open Dialer on this computer</label>
+      <p className="setup-local__note">Check this for a local installation. Leave it unchecked if Open Dialer runs on a server. This choice is saved in this browser and changes the setup instructions.</p>
       {local && <p className="setup-local__note">When your computer or tunnel is off, Open Dialer cannot receive calls or record missed calls. A separately hosted Twilio Function can keep sending Discord alerts and can be configured to forward calls or take voicemail. That fallback is not set up by Open Dialer yet. Discord alerts do not carry live call audio.</p>}
       <div className="dash-progress setup-guide__progress"><span><i style={{ width: `${Math.round((done / required.length) * 100)}%` }} /></span></div>
       <button type="button" className="primary-button setup-guide__tour" onClick={() => onTour(Math.max(0, steps.findIndex((step) => !step.done)))}><Play size={16} aria-hidden="true" /> {done === required.length ? "Take the tour" : "Continue with the tour"}</button>
@@ -5719,6 +5723,8 @@ function Settings({
   onNotice,
   initialPage,
   onTour,
+  localSetup,
+  onLocalSetup,
   lightMode,
   onTheme,
   onOpenLead,
@@ -5727,6 +5733,8 @@ function Settings({
 }: {
   initialPage?: SettingsPage;
   onTour: (step: number) => void;
+  localSetup: boolean;
+  onLocalSetup: (local: boolean) => void;
   lightMode: boolean;
   onTheme: (light: boolean) => void;
   onOpenLead: (id: string) => void;
@@ -5869,7 +5877,7 @@ function Settings({
           ))}
         </aside>
         <div className="settings-content">
-        {page === "setup" ? <SetupChecklist state={fullState} onTour={onTour} /> : page === "incoming" ? <IncomingSettings state={fullState} onRefresh={onRefresh} onNotice={onNotice} incomingActive={incomingActive} onOpenCalls={onOpenCalls} /> : page === "roadmap" ? <Roadmap /> : page === "appearance" ? (
+        {page === "setup" ? <SetupChecklist state={fullState} onTour={onTour} local={localSetup} onLocal={onLocalSetup} /> : page === "incoming" ? <IncomingSettings state={fullState} onRefresh={onRefresh} onNotice={onNotice} incomingActive={incomingActive} onOpenCalls={onOpenCalls} localSetup={localSetup} /> : page === "roadmap" ? <Roadmap /> : page === "appearance" ? (
           <section className="settings-panel">
             <span className="panel-kicker">Account</span>
             <h2>Appearance</h2>
@@ -6100,7 +6108,7 @@ const aiModels: Record<string, string> = { groq: "openai/gpt-oss-20b", openroute
 type Features = { transcription: boolean; captions: boolean; saveTranscripts: boolean; ai: boolean; email: boolean; sms: boolean; incomingCalls: boolean };
 const featureDefaults: Features = { transcription: false, captions: true, saveTranscripts: true, ai: true, email: true, sms: true, incomingCalls: true };
 const featuresOf = (state: State) => ({ ...featureDefaults, ...(state.settings?.features || {}) });
-function IncomingSettings({ state, onRefresh, onNotice, incomingActive, onOpenCalls }: { state: State; onRefresh: () => Promise<unknown>; onNotice: (message: string) => void; incomingActive: boolean; onOpenCalls: () => void }) {
+function IncomingSettings({ state, onRefresh, onNotice, incomingActive, onOpenCalls, localSetup }: { state: State; onRefresh: () => Promise<unknown>; onNotice: (message: string) => void; incomingActive: boolean; onOpenCalls: () => void; localSetup: boolean }) {
   const [busy, setBusy] = useState(false);
   const enabled = featuresOf(state).incomingCalls;
   const change = async (next: boolean) => {
@@ -6114,7 +6122,7 @@ function IncomingSettings({ state, onRefresh, onNotice, incomingActive, onOpenCa
   };
   return <section className="settings-panel"><span className="panel-kicker">Calling</span><h2>Incoming calls</h2><p>Receive calls in this browser and see incoming and missed calls in Calls.</p>
     <div className="incoming-preference"><div><b>Allow incoming calls</b><p>Your Open Dialer server and its public connection must stay online. Keep this browser open and listening to answer.</p></div><FeatureSwitch label="Allow incoming calls" checked={enabled} disabled={busy || incomingActive} onChange={(next) => void change(next)} /></div>
-    <IncomingSetup />{enabled && <button type="button" className="primary-button" onClick={onOpenCalls}>Go to Calls</button>}
+    <IncomingSetup localSetup={localSetup} />{enabled && <button type="button" className="primary-button" onClick={onOpenCalls}>Go to Calls</button>}
     <div className="incoming-preference"><div><b>Incoming text messages</b><p>Configure the message webhook above to receive SMS in Unibox. Email receiving is not connected yet.</p></div></div>
   </section>;
 }
