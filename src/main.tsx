@@ -1746,8 +1746,19 @@ function IncomingSetup() {
   const [error, setError] = useState("");
   return <details className="incoming-setup" onToggle={(event) => { if (!event.currentTarget.open) return; setError(""); void api<{ number: string; voiceUrl: string; smsUrl: string }>("/api/twilio/incoming-setup").then(setSetup).catch((cause) => setError(cause instanceof Error ? cause.message : "Could not load the setup.")); }}>
     <summary>Set up incoming calls and texts</summary>
-    <div><p>Changing “A call comes in” replaces your number’s existing voice routing. Review any existing Function and plan your offline fallback before changing it. Open Dialer does not change Twilio settings automatically.</p>
-      {error ? <p className="form-error" role="alert">{error}</p> : setup ? <><label>Voice webhook for {setup.number}<input readOnly value={setup.voiceUrl} onFocus={(event) => event.currentTarget.select()} /></label><label>Incoming message webhook for {setup.number}<input readOnly value={setup.smsUrl} onFocus={(event) => event.currentTarget.select()} /></label><p>Set both webhooks to HTTP POST in Twilio. Changing either replaces its existing routing. If your tunnel address changes, update both URLs. Open Dialer does not change Twilio settings automatically.</p><a href="https://console.twilio.com/us1/develop/phone-numbers/manage/incoming" target="_blank" rel="noreferrer">Open Twilio numbers <ExternalLink size={13} aria-hidden="true" /></a></> : <p>Loading setup…</p>}
+    <div>
+      <p>A webhook is an address Twilio contacts when someone calls or texts your number. Open Dialer provides the addresses below, but you must add them to your number in Twilio.</p>
+      <p><b>Before changing anything:</b> these settings replace the number's existing call or message routing. If you use a Twilio Function, forwarding or another app, check that setup first. Open Dialer does not change it for you.</p>
+      {error ? <p className="form-error" role="alert">{error} If the app was updated while running, restart Open Dialer and refresh this page, then try again.</p> : setup ? <div className="incoming-setup__addresses"><label>Voice webhook for {setup.number}<input readOnly value={setup.voiceUrl} onFocus={(event) => event.currentTarget.select()} /></label><label>Incoming message webhook for {setup.number}<input readOnly value={setup.smsUrl} onFocus={(event) => event.currentTarget.select()} /></label></div> : <p>Loading your webhook addresses…</p>}
+      <h3>Connect your number</h3>
+      <ol>
+        <li>Keep Open Dialer and its startup window running. If you're running it on this computer, start it with <b>Start Open Dialer.bat</b> so Twilio can reach it through the tunnel.</li>
+        <li>Open <a href="https://console.twilio.com/us1/develop/phone-numbers/manage/incoming" target="_blank" rel="noreferrer">your Twilio numbers <ExternalLink size={13} aria-hidden="true" /></a> and select the same number shown above.</li>
+        <li>In its voice configuration, set the incoming call handler to <b>Webhook</b>, paste the <b>Voice webhook</b> address above, and choose <b>HTTP POST</b>. Save the change.</li>
+        <li>To receive texts in Unibox, find the number's messaging configuration and set its incoming message handler to <b>Webhook</b>. Paste the <b>Incoming message webhook</b> address above, choose <b>HTTP POST</b>, and save. If your number uses a Messaging Service, check its inbound routing too.</li>
+        <li>Return to <b>Calls</b> and check that it says <b>Listening in this browser</b>. If not, choose <b>Listen for calls</b>. Keep the browser open and call your Twilio number from another phone to test it.</li>
+      </ol>
+      <p><b>After restarting:</b> a temporary tunnel address can change. If it does, copy both new addresses above into Twilio again. Calls and texts won't reach Open Dialer while the server or its public connection is offline.</p>
     </div>
   </details>;
 }
