@@ -527,7 +527,7 @@ function scopedBlob(id) {
   return ws === legacyWorkspace ? id : `${ws}:${id}`;
 }
 function safeState(state) {
-  const { authToken, tokenCiphertext, iv, tag, apiKeySecret, ...connection } =
+  const { authToken, tokenCiphertext, iv, tag, apiKeySecret, incomingRouting, ...connection } =
     state.connection || {};
   // The AI key never leaves the server; the app only learns whether AI is ready and the key's last characters.
   const { key, ...ai } = state.ai || {};
@@ -856,6 +856,43 @@ function incomingUrl(req, ws, endpoint) {
   url.searchParams.set("ws", ws);
   url.searchParams.set("sig", incomingSignature(ws));
   return url;
+}
+const incomingRoutingErrors = new Map();
+async function syncIncomingRouting(req, state, force = false) {
+  const connection = state.connection;
+  const saved = connection?.incomingRouting;
+  if (!connection?.selectedNumberSid || (!force && (!saved || saved.numberSid !== connection.selectedNumberSid))) return;
+  const voice = incomingUrl(req, currentWorkspace(), "incoming");
+  if (voice.protocol !== "https:" || /^(localhost|127\.0\.0\.1|\[::1\])$/i.test(voice.hostname)) throw new Error("A public HTTPS address is required to connect incoming calls.");
+  const sms = incomingUrl(req, currentWorkspace(), "incoming-sms").toString();
+  const path = `/IncomingPhoneNumbers/${connection.selectedNumberSid}.json`;
+  const current = await twilioGet(connection, `https://api.twilio.com/2010-04-01/Accounts/${connection.accountSid}${path}`);
+  if (current.trunk_sid || current.voice_application_sid || current.sms_application_sid) throw new Error("This number uses a Twilio application or SIP trunk. Review that routing in Twilio before connecting it to Open Dialer.");
+  if (!force && (current.voice_url !== saved.voiceUrl || current.sms_url !== saved.smsUrl || current.voice_application_sid || current.sms_application_sid || current.voice_method !== "POST" || current.sms_method !== "POST")) {
+    throw new Error("Twilio routing was changed outside Open Dialer. Review it and reconnect if you want Open Dialer to manage it.");
+  }
+  if (current.voice_url !== voice.toString() || current.sms_url !== sms || current.voice_application_sid || current.sms_application_sid || current.voice_method !== "POST" || current.sms_method !== "POST") {
+    const updated = await twilioRequest(connection, path, { VoiceUrl: voice.toString(), VoiceMethod: "POST", SmsUrl: sms, SmsMethod: "POST" });
+    if (updated.voice_url !== voice.toString() || updated.sms_url !== sms || updated.voice_method !== "POST" || updated.sms_method !== "POST" || updated.trunk_sid || updated.voice_application_sid || updated.sms_application_sid) throw new Error("Twilio did not apply both incoming addresses. Check the number's routing in Twilio and try again.");
+  }
+  if (force || saved.voiceUrl !== voice.toString() || saved.smsUrl !== sms) {
+    connection.incomingRouting = { numberSid: connection.selectedNumberSid, voiceUrl: voice.toString(), smsUrl: sms };
+    await writeState(state);
+  }
+  incomingRoutingErrors.delete(currentWorkspace());
+}
+async function refreshIncomingRouting() {
+  const origin = process.env.OPEN_DIALER_PUBLIC_URL?.trim();
+  if (!origin) return;
+  const accounts = await readAccounts();
+  for (const { id: ws } of accounts.workspaces) {
+    await requestContext.run({ ws }, () => exclusive(async () => {
+      const state = await readState();
+      if (!state.connection?.incomingRouting) return;
+      try { await syncIncomingRouting({ headers: {} }, state); }
+      catch (error) { incomingRoutingErrors.set(ws, error.message); console.error(`[open-dialer] Incoming routing (${ws}): ${error.message}`); }
+    }));
+  }
 }
 function validTwilioSignature(req, params, connection) {
   const payload = publicOrigin(req) + req.url + Object.keys(params).sort().map((key) => key + String(params[key])).join("");
@@ -1323,6 +1360,8 @@ createServer(async (req, res) => {
     });
   }
 }).listen(port, "0.0.0.0", () => console.log(`Open Dialer v2 listening on ${port}`));
+void refreshIncomingRouting().catch((error) => console.error(`[open-dialer] Incoming routing: ${error.message}`));
+setInterval(() => void refreshIncomingRouting().catch((error) => console.error(`[open-dialer] Incoming routing: ${error.message}`)), 60_000);
 // Automations that are waiting (a Wait step) carry on once a minute when they're due.
 setInterval(() => void runDueJobs().catch((error) => console.error(`[open-dialer] ${error.message}`)), 60_000);
 
@@ -1604,7 +1643,7 @@ async function route(req, res, url) {
     const ownerOnly = [
       ["POST", /^\/api\/twilio\/(validate|connection)$/], ["DELETE", /^\/api\/twilio\/connection$/], ["PATCH", /^\/api\/twilio\/connection$/], ["GET", /^\/api\/twilio\/account-check$/],
       ["PATCH", /^\/api\/settings$/], ["PUT", /^\/api\/settings\/fields$/], ["POST", /^\/api\/leads\/(import|delete|assign)$/], ["DELETE", /^\/api\/leads\/[^/]+$/], ["DELETE", /^\/api\/dnc\/[^/]+$/], ["POST", /^\/api\/dnc$/],
-      ["PUT", /^\/api\/campaigns\/script$/], ["POST", /^\/api\/campaigns\/script-pdf$/], ["DELETE", /^\/api\/campaigns\/script-pdf$/], ["PUT", /^\/api\/automations$/], ["GET", /^\/api\/twilio\/incoming-setup$/], ["PATCH", /^\/api\/settings\/features$/], ["PUT", /^\/api\/email\/settings$/], ["DELETE", /^\/api\/email\/settings$/], ["POST", /^\/api\/email\/test$/], ["POST", /^\/api\/voicemails$/], ["PATCH", /^\/api\/voicemails\/[^/]+$/], ["DELETE", /^\/api\/voicemails\/[^/]+$/],
+      ["PUT", /^\/api\/campaigns\/script$/], ["POST", /^\/api\/campaigns\/script-pdf$/], ["DELETE", /^\/api\/campaigns\/script-pdf$/], ["PUT", /^\/api\/automations$/], ["GET", /^\/api\/twilio\/incoming-setup$/], ["POST", /^\/api\/twilio\/incoming-setup$/], ["PATCH", /^\/api\/settings\/features$/], ["PUT", /^\/api\/email\/settings$/], ["DELETE", /^\/api\/email\/settings$/], ["POST", /^\/api\/email\/test$/], ["POST", /^\/api\/voicemails$/], ["PATCH", /^\/api\/voicemails\/[^/]+$/], ["DELETE", /^\/api\/voicemails\/[^/]+$/],
       ["POST", /^\/api\/team$/], ["PATCH", /^\/api\/team\/[^/]+$/], ["DELETE", /^\/api\/team\/[^/]+$/], ["PATCH", /^\/api\/workspace$/],
       ["PUT", /^\/api\/ai\/settings$/], ["DELETE", /^\/api\/ai\/settings$/], ["POST", /^\/api\/ai\/(preview|forget)$/],
     ];
@@ -2459,7 +2498,15 @@ async function route(req, res, url) {
       if (!state.connection?.selectedNumber) return json(res, 409, { error: "Connect Twilio and select a number first." });
       const voiceUrl = incomingUrl(req, currentWorkspace(), "incoming");
       if (voiceUrl.protocol !== "https:" || /^(localhost|127\.0\.0\.1|\[::1\])$/i.test(voiceUrl.hostname)) return json(res, 409, { error: "Start Open Dialer with its public HTTPS tunnel before setting up incoming calls." });
-      return json(res, 200, { number: state.connection.selectedNumber, voiceUrl: voiceUrl.toString(), smsUrl: incomingUrl(req, currentWorkspace(), "incoming-sms").toString() });
+      return json(res, 200, { number: state.connection.selectedNumber, voiceUrl: voiceUrl.toString(), smsUrl: incomingUrl(req, currentWorkspace(), "incoming-sms").toString(), automatic: Boolean(state.connection.incomingRouting), routingError: incomingRoutingErrors.get(currentWorkspace()) || "" });
+    }
+    if (url.pathname === "/api/twilio/incoming-setup" && req.method === "POST") {
+      const state = await readState();
+      if (!state.connection?.selectedNumberSid) return json(res, 409, { error: "Connect Twilio and select a number first." });
+      if (!process.env.OPEN_DIALER_PUBLIC_URL?.trim()) return json(res, 409, { error: "Set a public HTTPS address before enabling automatic routing." });
+      try { await syncIncomingRouting(req, state, true); }
+      catch (error) { incomingRoutingErrors.set(currentWorkspace(), error.message); throw error; }
+      return json(res, 200, { message: "Incoming calls and texts are connected." });
     }
     if (url.pathname === "/api/twilio/token" && req.method === "POST") {
       const state = await readState();

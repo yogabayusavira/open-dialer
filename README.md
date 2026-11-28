@@ -39,24 +39,25 @@ Settings and can be switched off. Run it on your own computer or on a server.
   with export.
 - **Automations:** triggers like a call outcome, finished transcript or answered qualifiers, then steps such as wait,
   send email, send text, Ask AI, move stage and follow up. Branch on individual qualifier answers or whether all were met.
-- **Unibox:** receive incoming SMS on your selected Twilio number and see messages from matched leads. Email receiving,
+- **Unibox:** receive incoming SMS on your selected Twilio number and see messages grouped by sender, including matched leads. Email receiving,
   message replies and media attachments are not available yet.
 - **Live transcription (optional):** captions during a call and transcripts afterwards, through Twilio. Nothing is
   recorded.
 - **Teams:** invite-only accounts, owners and callers, several companies on one install.
 
-Incoming calls are enabled by default for new settings; an owner can switch them off in Settings → Incoming calls.
-The owner's browser attempts to start listening automatically after connecting Twilio. Review the voice and message
-webhook instructions in Settings → Incoming calls: both need to be configured in Twilio before calls and texts can
-reach Open Dialer. The server and its public HTTPS address must be reachable by Twilio; keep the browser open to
-answer calls. A temporary tunnel address can change after a restart, requiring both webhook URLs to be updated.
+Incoming calls are enabled by default for new settings; an owner can switch them off in Settings → Incoming calls and texts.
+In the current source version, choose **Connect calls and texts** there to configure Twilio's incoming webhooks.
+Open Dialer then updates them when its public address changes, provided routing has not been changed elsewhere.
+The 0.2.3 beta installer still requires manual webhook setup. The server and its public HTTPS address must be
+reachable by Twilio; keep the owner's browser open and listening to answer calls.
 Browsers may require interaction before they can play an incoming call's ringtone.
 
 Changing a Twilio number's incoming voice webhook replaces its existing voice routing; review any existing Function
 and plan a fallback first. A separately hosted Twilio Function can alert Discord or forward calls when the primary
 webhook is unavailable, but Open Dialer does not configure or sync that fallback. A webhook fallback alone does
 not cover a browser that fails to answer while the server is online. Incoming SMS is stored only when the server
-receives Twilio's webhook; email receiving is not implemented yet.
+receives Twilio's webhook; email receiving is not implemented yet. A Twilio Messaging Service may have its own
+incoming message routing that needs separate configuration.
 
 ## Screenshots
 

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Connect incoming call and text webhooks through Twilio and refresh them when the public address changes. Existing application or SIP trunk routing is left untouched, and automatic updates stop if routing is changed elsewhere.
+- Group incoming texts into conversations in Unibox, with a sender list and reading pane.
+
 ## 0.2.3 (beta)
 
 - Add campaign qualifiers before booking and use their Yes/No answers in automation branches.

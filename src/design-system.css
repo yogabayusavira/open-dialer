@@ -1515,14 +1515,36 @@ html[data-theme="light"] .mic-widget { background: #2a2a28; }
 .booking-checklist__items label { cursor: pointer; }
 .booking-checklist__items input { flex: none; width: 18px; height: 18px; margin: 0; accent-color: var(--color-accent); }
 .booking-checklist__items fieldset { display: flex; gap: var(--space-4); margin: 0; padding: var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-control); }
-.unibox { max-width: 900px; display: grid; gap: var(--space-4); }
-.unibox__intro { margin: 0; color: var(--color-text-muted); font-size: var(--font-size-body); }
-.unibox__list { display: grid; gap: var(--space-2); }
-.unibox__list article { padding: var(--space-4); border: 1px solid var(--color-border); border-radius: var(--radius-surface); background: var(--color-surface); }
-.unibox__list header { display: flex; justify-content: space-between; gap: var(--space-3); align-items: baseline; }
-.unibox__list header div { display: flex; flex-wrap: wrap; gap: var(--space-2); }
-.unibox__list header span, .unibox__list time, .unibox__list small { color: var(--color-text-muted); font-size: var(--font-size-meta); }
-.unibox__list p { margin: var(--space-2) 0 0; color: var(--color-text); white-space: pre-wrap; overflow-wrap: anywhere; }
+.unibox { display: grid; gap: var(--space-3); }
+.unibox__intro { margin: 0; color: var(--color-text-muted); font-size: var(--font-size-meta); }
+.unibox__layout { display: grid; grid-template-columns: minmax(240px, 320px) minmax(0, 1fr); min-height: min(620px, 70vh); border: 1px solid var(--color-border); border-radius: var(--radius-surface); background: var(--color-surface); overflow: hidden; }
+.unibox__sidebar { border-right: 1px solid var(--color-border); min-width: 0; }
+.unibox__sidebar-heading { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-2); padding: var(--space-4); border-bottom: 1px solid var(--color-border); }
+.unibox__sidebar-heading h2, .unibox__conversation-header h2 { margin: 0; color: var(--color-text); font-size: var(--font-size-body); }
+.unibox__sidebar-heading span, .unibox__thread-channel, .unibox__thread time, .unibox__conversation-header p, .unibox__message time, .unibox__message small, .unibox__reply-note { color: var(--color-text-muted); font-size: var(--font-size-meta); }
+.unibox__threads { max-height: 65vh; overflow-y: auto; }
+.unibox__thread { display: grid; gap: var(--space-1); width: 100%; padding: var(--space-4); border: 0; border-bottom: 1px solid var(--color-border); background: transparent; color: var(--color-text); text-align: left; cursor: pointer; font: inherit; }
+.unibox__thread:hover, .unibox__thread.is-active { background: var(--color-surface-raised); }
+.unibox__thread:focus-visible { outline: 2px solid var(--color-accent); outline-offset: -2px; }
+.unibox__thread-top { display: flex; justify-content: space-between; gap: var(--space-2); }
+.unibox__thread-top b, .unibox__preview { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.unibox__thread time { flex: none; }
+.unibox__preview { color: var(--color-text-muted); font-size: var(--font-size-body); }
+.unibox__empty-list, .unibox__empty-conversation { padding: var(--space-5); color: var(--color-text-muted); font-size: var(--font-size-body); }
+.unibox__empty-list b, .unibox__empty-conversation b { color: var(--color-text); }
+.unibox__empty-list p, .unibox__empty-conversation p { margin: var(--space-2) 0; }
+.unibox__conversation { display: flex; min-width: 0; flex-direction: column; }
+.unibox__conversation-header { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-4) var(--space-5); border-bottom: 1px solid var(--color-border); }
+.unibox__conversation-header > div { flex: 1; min-width: 0; }
+.unibox__conversation-header p { margin: var(--space-1) 0 0; }
+.unibox__back { display: none; }
+.unibox__messages { display: grid; align-content: start; gap: var(--space-4); flex: 1; max-height: 55vh; overflow-y: auto; padding: var(--space-5); }
+.unibox__message { max-width: 70ch; padding: var(--space-4); border: 1px solid var(--color-border); border-radius: var(--radius-surface); background: var(--color-surface-raised); }
+.unibox__message div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--space-2); }
+.unibox__message p { margin: var(--space-2) 0 0; color: var(--color-text); white-space: pre-wrap; overflow-wrap: anywhere; }
+.unibox__reply-note { margin: 0; padding: var(--space-4) var(--space-5); border-top: 1px solid var(--color-border); }
+.unibox__empty-conversation { display: grid; align-content: center; justify-items: center; flex: 1; text-align: center; }
+@media (max-width: 640px) { .unibox__layout { grid-template-columns: minmax(0, 1fr); min-height: 60vh; } .unibox__sidebar { border-right: 0; } .unibox__conversation { display: none; } .unibox--reading .unibox__sidebar { display: none; } .unibox--reading .unibox__conversation { display: flex; } .unibox__conversation-header { flex-wrap: wrap; } .unibox__back { display: block; flex-basis: 100%; text-align: left; } }
 .booking-checklist__items legend { padding: 0 var(--space-1); color: var(--color-text); font-size: var(--font-size-body); }
 .lead-form .booking-checklist__items fieldset label { padding: 0; border: 0; background: transparent; }
 @media (max-width: 640px) { .booking-criteria__add { align-items: stretch; flex-direction: column; } }

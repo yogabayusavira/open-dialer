@@ -1736,33 +1736,64 @@ function App() {
 }
 
 function Unibox({ messages, leads, onOpenLead, onSetup }: { messages: NonNullable<State["messages"]>; leads: Lead[]; onOpenLead: (id: string) => void; onSetup: () => void }) {
-  return <section className="unibox">
-    <p className="unibox__intro">Incoming text messages to your Twilio number. Email and message replies are not connected yet.</p>
-    {!messages.length ? <div className="empty-state">No incoming texts yet. <button type="button" className="text-link" onClick={onSetup}>Set up your message webhook</button>.</div> : <div className="unibox__list">{messages.map((message) => {
-      const lead = leads.find((item) => item.id === message.leadId);
-      return <article key={message.sid}><header><div>{lead ? <button type="button" className="text-link" onClick={() => onOpenLead(lead.id)}><b>{leadLabel(lead)}</b></button> : <b>{message.from || "Unknown sender"}</b>}{lead && <span>{message.from}</span>}</div><time dateTime={message.at}>{new Date(message.at).toLocaleString()}</time></header><p>{message.body || "No text content"}</p>{message.mediaCount > 0 && <small>{message.mediaCount} attachment{message.mediaCount === 1 ? "" : "s"} not available in Open Dialer yet.</small>}</article>;
-    })}</div>}
+  const [selected, setSelected] = useState<string | null>(null);
+  const threads = new Map<string, typeof messages>();
+  for (const message of messages) {
+    const key = message.from?.replace(/\D/g, "") || `unknown:${message.sid}`;
+    threads.set(key, [...(threads.get(key) || []), message]);
+  }
+  const conversations = [...threads.entries()].map(([key, items]) => {
+    const ordered = [...items].sort((a, b) => a.at.localeCompare(b.at));
+    const latest = ordered[ordered.length - 1];
+    const lead = leads.find((item) => ordered.some((message) => message.leadId === item.id));
+    return { key, items: ordered, latest, lead, name: lead ? leadLabel(lead) : latest.from || "Unknown sender" };
+  }).sort((a, b) => b.latest.at.localeCompare(a.latest.at));
+  const active = conversations.find((thread) => thread.key === selected) || conversations[0];
+  return <section className={`unibox${selected && active?.key === selected ? " unibox--reading" : ""}`} aria-label="Unibox">
+    <p className="unibox__intro">Incoming texts appear here. Email and replies are not connected yet.</p>
+    <div className="unibox__layout">
+      <aside className="unibox__sidebar" aria-label="Conversations">
+        <div className="unibox__sidebar-heading"><h2>Inbox</h2><span>{conversations.length} {conversations.length === 1 ? "conversation" : "conversations"}</span></div>
+        {!conversations.length ? <div className="unibox__empty-list"><b>No messages yet</b><p>Incoming texts will appear here.</p><button type="button" className="text-link" onClick={onSetup}>Check incoming settings</button></div> : <div className="unibox__threads">{conversations.map((thread) => <button type="button" key={thread.key} className={`unibox__thread${active?.key === thread.key ? " is-active" : ""}`} aria-current={active?.key === thread.key ? "true" : undefined} onClick={() => setSelected(thread.key)}>
+          <span className="unibox__thread-top"><b>{thread.name}</b><time dateTime={thread.latest.at}>{new Date(thread.latest.at).toLocaleDateString(undefined, { month: "short", day: "numeric" })}</time></span>
+          <span className="unibox__thread-channel">Text message</span><span className="unibox__preview">{thread.latest.body || (thread.latest.mediaCount ? "Attachment" : "No text content")}</span>
+        </button>)}</div>}
+      </aside>
+      <div className="unibox__conversation" aria-label="Selected conversation">
+        {active ? <><header className="unibox__conversation-header"><button type="button" className="text-link unibox__back" onClick={() => setSelected(null)}>← All conversations</button><div><h2>{active.name}</h2><p>Text message{active.latest.from ? ` · ${active.latest.from}` : ""}</p></div>{active.lead && <button type="button" className="quiet-button" onClick={() => onOpenLead(active.lead!.id)}>View lead</button>}</header>
+          <div className="unibox__messages">{active.items.map((message) => <article className="unibox__message" key={message.sid}><div><b>{active.name}</b><time dateTime={message.at}>{new Date(message.at).toLocaleString()}</time></div><p>{message.body || "No text content"}</p>{message.mediaCount > 0 && <small>{message.mediaCount} attachment{message.mediaCount === 1 ? "" : "s"} not available in Open Dialer yet.</small>}</article>)}</div>
+          <p className="unibox__reply-note">Replies are not available yet.</p>
+        </> : <div className="unibox__empty-conversation"><b>Your conversations will appear here</b><p>When someone texts your number, select their conversation to read it.</p></div>}
+      </div>
+    </div>
   </section>;
 }
 
 function IncomingSetup({ localSetup }: { localSetup: boolean }) {
-  const [setup, setSetup] = useState<{ number: string; voiceUrl: string; smsUrl: string } | null>(null);
+  const [setup, setSetup] = useState<{ number: string; voiceUrl: string; smsUrl: string; automatic: boolean; routingError: string } | null>(null);
   const [error, setError] = useState("");
-  return <details className="incoming-setup" onToggle={(event) => { if (!event.currentTarget.open) return; setError(""); void api<{ number: string; voiceUrl: string; smsUrl: string }>("/api/twilio/incoming-setup").then(setSetup).catch((cause) => setError(cause instanceof Error ? cause.message : "Could not load the setup.")); }}>
+  const [busy, setBusy] = useState(false);
+  const load = () => api<{ number: string; voiceUrl: string; smsUrl: string; automatic: boolean; routingError: string }>("/api/twilio/incoming-setup").then(setSetup).catch((cause) => setError(cause instanceof Error ? cause.message : "Could not load the setup."));
+  const connect = async () => {
+    setBusy(true); setError("");
+    try { await api("/api/twilio/incoming-setup", { method: "POST" }); await load(); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : "Could not connect the number."); }
+    finally { setBusy(false); }
+  };
+  return <details className="incoming-setup" onToggle={(event) => { if (!event.currentTarget.open) return; setError(""); void load(); }}>
     <summary>Set up incoming calls and texts</summary>
     <div>
-      <p>A webhook is an address Twilio contacts when someone calls or texts your number. Open Dialer provides the addresses below, but you must add them to your number in Twilio.</p>
-      <p><b>Before changing anything:</b> these settings replace the number's existing call or message routing. If you use a Twilio Function, forwarding or another app, check that setup first. Open Dialer does not change it for you.</p>
+      <p>Connect your Twilio number to receive calls and texts here. Open Dialer will update its addresses automatically when your public address changes.</p>
+      <p><b>Before connecting:</b> this replaces the number's existing call and message webhook routing. Check any existing Twilio Function, forwarding or other app first. A Twilio Messaging Service may use its own incoming message routing.</p>
+      {setup && <><p>{setup.routingError ? setup.routingError : setup.automatic ? "Automatic routing is enabled." : "Automatic routing is not connected yet."}</p><button type="button" className="quiet-button" disabled={busy} onClick={() => void connect()}>{busy ? "Connecting…" : setup.automatic ? "Reconnect number" : "Connect calls and texts"}</button></>}
       {error ? <p className="form-error" role="alert">{error} If the app was updated while running, restart Open Dialer and refresh this page, then try again.</p> : setup ? <div className="incoming-setup__addresses"><label>Voice webhook for {setup.number}<input readOnly value={setup.voiceUrl} onFocus={(event) => event.currentTarget.select()} /></label><label>Incoming message webhook for {setup.number}<input readOnly value={setup.smsUrl} onFocus={(event) => event.currentTarget.select()} /></label></div> : <p>Loading your webhook addresses…</p>}
-      <h3>Connect your number</h3>
+      <h3>Check your setup</h3>
       <ol>
         {localSetup ? <li>Keep Open Dialer and its startup window running. Start it with <b>Start Open Dialer.bat</b> so Twilio can reach it through the tunnel.</li> : <li>Keep your Open Dialer server and its public HTTPS address available so Twilio can reach it.</li>}
-        <li>Open <a href="https://console.twilio.com/us1/develop/phone-numbers/manage/incoming" target="_blank" rel="noreferrer">your Twilio numbers <ExternalLink size={13} aria-hidden="true" /></a> and select the same number shown above.</li>
-        <li>In its voice configuration, set the incoming call handler to <b>Webhook</b>, paste the <b>Voice webhook</b> address above, and choose <b>HTTP POST</b>. Save the change.</li>
-        <li>To receive texts in Unibox, find the number's messaging configuration and set its incoming message handler to <b>Webhook</b>. Paste the <b>Incoming message webhook</b> address above, choose <b>HTTP POST</b>, and save. If your number uses a Messaging Service, check its inbound routing too.</li>
+        <li>Choose <b>Connect calls and texts</b> above. If your number uses a Messaging Service, check its inbound routing in <a href="https://console.twilio.com/" target="_blank" rel="noreferrer">Twilio <ExternalLink size={13} aria-hidden="true" /></a> too.</li>
         <li>Return to <b>Calls</b> and check that it says <b>Listening in this browser</b>. If not, choose <b>Listen for calls</b>. Keep the browser open and call your Twilio number from another phone to test it.</li>
       </ol>
-      {localSetup ? <p><b>After restarting:</b> a temporary tunnel address can change. If it does, copy both new addresses above into Twilio again. Calls and texts won't reach Open Dialer while your computer or tunnel is offline.</p> : <p>If your public address changes, update both webhook addresses in Twilio. Calls and texts won't reach Open Dialer while the server or its public connection is offline.</p>}
+      {localSetup ? <p>After a restart, Open Dialer updates the temporary tunnel address automatically. Calls and texts cannot reach it while your computer or tunnel is offline.</p> : <p>Calls and texts cannot reach Open Dialer while the server or its public connection is offline.</p>}
     </div>
   </details>;
 }
@@ -5565,7 +5596,7 @@ function setupSteps(state: State, localSetup: boolean): SetupStep[] {
   return [
     { done: Boolean(state.connection), title: "Connect your Twilio account", body: "Paste your Account SID and Auth Token here and press Validate. Both are on your Twilio Console home page; the link above the fields opens it. They're checked and stored encrypted.", target: "settings", action: "Open Settings", screen: "settings", spot: "twilio" },
     { done: Boolean(state.connection?.selectedNumber), title: "Pick the number leads will see", body: "Once Twilio is connected, your numbers are listed here. Choose the one leads see as caller ID and save it. Need a number? The link here opens your Twilio numbers.", target: "settings", action: "Open Settings", screen: "settings", spot: "number,twilio" },
-    { done: featuresOf(state).incomingCalls, title: "Turn on incoming calls", body: "Optional: open Incoming calls in Settings, then review the Twilio routing and start listening from Calls. Your server and browser need to stay online.", target: "settings", action: "Open Settings", optional: true, screen: "settings", spot: "settings-incoming" },
+    { done: featuresOf(state).incomingCalls, title: "Turn on incoming calls", body: "Optional: open Incoming calls and texts in Settings, then review the Twilio routing and start listening from Calls. Your server and browser need to stay online.", target: "settings", action: "Open Settings", optional: true, screen: "settings", spot: "settings-incoming" },
     { done: Boolean(state.connection), title: "Choose how you take calls", body: "\"In this app\" plays calls through your browser: use a headset and allow the microphone. You can switch to Zoiper or your phone here instead.", target: "settings", action: "Open Settings", screen: "settings", spot: "answer-on,twilio" },
     // Optional: whether Twilio can reach the app depends on the address it was opened at (localhost never counts),
     // so as a required step it flickered and could never tick off for good.
@@ -5847,7 +5878,7 @@ function Settings({
     general: [
       { title: "Getting started", items: [{ id: "setup", label: "Setup", icon: BadgeCheck }, { id: "roadmap", label: "Roadmap", icon: Workflow }] },
       { title: "Costs", items: [{ id: "costs", label: "Features & costs", icon: ChartColumn }] },
-      { title: "Calling", items: [{ id: "numbers", label: "Phone numbers", icon: Phone }, { id: "incoming", label: "Incoming calls", icon: Phone }, { id: "booking", label: "Booking link", icon: CalendarPlus }] },
+      { title: "Calling", items: [{ id: "numbers", label: "Phone numbers", icon: Phone }, { id: "incoming", label: "Incoming calls and texts", icon: Phone }, { id: "booking", label: "Booking link", icon: CalendarPlus }] },
       { title: "Integrations", items: [{ id: "ai", label: "AI", icon: Sparkles }, { id: "email", label: "Email", icon: Mail }] },
       { title: "Workspace", items: [{ id: "team", label: "Team", icon: Users }, { id: "fields", label: "Custom fields", icon: SlidersHorizontal }, { id: "logs", label: "Logs", icon: ClipboardList }, ...(me.admin ? [{ id: "companies" as const, label: "Companies", icon: Building2 }] : [])] },
     ],
@@ -6120,7 +6151,7 @@ function IncomingSettings({ state, onRefresh, onNotice, incomingActive, onOpenCa
     } catch (error) { onNotice(error instanceof Error ? error.message : "Could not update incoming calls."); }
     finally { setBusy(false); }
   };
-  return <section className="settings-panel"><span className="panel-kicker">Calling</span><h2>Incoming calls</h2><p>Receive calls in this browser and see incoming and missed calls in Calls.</p>
+  return <section className="settings-panel"><span className="panel-kicker">Calling</span><h2>Incoming calls and texts</h2><p>Receive calls in this browser and texts in Unibox. See incoming and missed calls in Calls.</p>
     <div className="incoming-preference"><div><b>Allow incoming calls</b><p>Your Open Dialer server and its public connection must stay online. Keep this browser open and listening to answer.</p></div><FeatureSwitch label="Allow incoming calls" checked={enabled} disabled={busy || incomingActive} onChange={(next) => void change(next)} /></div>
     <IncomingSetup localSetup={localSetup} />{enabled && <button type="button" className="primary-button" onClick={onOpenCalls}>Go to Calls</button>}
     <div className="incoming-preference"><div><b>Incoming text messages</b><p>Configure the message webhook above to receive SMS in Unibox. Email receiving is not connected yet.</p></div></div>
