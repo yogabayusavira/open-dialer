@@ -165,6 +165,7 @@ type State = {
   activity: { id: string; at: string; action: string; detail: string; leadId?: string }[];
   connection: Connection | null;
   calls: CallRecord[];
+  messages?: { sid: string; from: string; leadId: string; body: string; at: string; mediaCount: number }[];
   dncNumbers: string[];
   callbackReachable?: boolean;
   settings?: { bookingUrl?: string; fields?: string[]; features?: Partial<Features> };
@@ -182,7 +183,7 @@ type Member = { id: string; name: string; role: "owner" | "caller"; email?: stri
 type LinkResult = { emailed?: boolean; link?: string; emailError?: string };
 type NumberOption = { sid: string; number: string; label: string };
 type Session = { authenticated: boolean; firstRun?: boolean };
-type Screen = "home" | "queue" | "scripts" | "automations" | "voicemails" | "campaigns" | "calls" | "leads" | "followups" | "activity" | "pipeline" | "analytics" | "settings";
+type Screen = "home" | "queue" | "scripts" | "automations" | "voicemails" | "campaigns" | "calls" | "leads" | "followups" | "activity" | "pipeline" | "analytics" | "settings" | "unibox";
 type CallingRegion = { campaign: string; kind: "state" | "zone"; value: string };
 type SettingsArea = "general" | "account";
 type SettingsPage =
@@ -218,6 +219,7 @@ class ApiError extends Error {
 const nav = [
   { id: "home", key: "home", label: "Dashboard", icon: House, group: "" },
   { id: "tasks", key: "followups", label: "Tasks", icon: ListChecks, group: "" },
+  { id: "unibox", key: "unibox", label: "Unibox", icon: Inbox, group: "" },
   // Campaigns sits right above the picker: you create campaigns here, and they're what the picker lists.
   { id: "campaigns", key: "campaigns", label: "Campaigns", icon: Megaphone, group: "" },
   { id: "dashboard", key: "queue", label: "Dialer", icon: Headset, group: "campaign" },
@@ -838,7 +840,7 @@ function Welcome({ token, onDone }: { token: string; onDone: () => void }) {
 // The current screen (and the open lead on the dashboard) lives in the address, e.g. #dashboard/lead_123,
 // so reload, back/forward and bookmarks keep it.
 // #dashboard stays the Dialer so old links keep working; the Dashboard page is #home.
-const screenHashes: Record<Screen, string> = { home: "home", queue: "dashboard", scripts: "scripts", automations: "automations", voicemails: "voicemails", campaigns: "campaigns", leads: "leads", calls: "calls", followups: "tasks", activity: "activity", pipeline: "pipeline", analytics: "analytics", settings: "settings" };
+const screenHashes: Record<Screen, string> = { home: "home", queue: "dashboard", scripts: "scripts", automations: "automations", voicemails: "voicemails", campaigns: "campaigns", leads: "leads", calls: "calls", followups: "tasks", activity: "activity", pipeline: "pipeline", analytics: "analytics", settings: "settings", unibox: "unibox" };
 // The logo is the owner's artwork; which color version shows is set in CSS by theme.
 function Brand() {
   return (
@@ -989,6 +991,7 @@ function App() {
   const activeCallRef = useRef<ActiveCall | null>(null);
   const stopIncoming = useRef<(() => void) | null>(null);
   const incomingGeneration = useRef(0);
+  const autoListenKey = useRef("");
   incomingRef.current = incoming;
   activeCallRef.current = activeCall;
   // Auto-dial: after a missed call or a saved outcome, count down and call the next lead in the queue.
@@ -1032,6 +1035,14 @@ function App() {
   };
   useEffect(() => { setListening("off"); return () => { incomingGeneration.current += 1; stopIncoming.current?.(); }; }, [state?.workspace.id, state?.me.id]);
   useEffect(() => {
+    if (state && !featuresOf(state).incomingCalls) autoListenKey.current = "";
+    if (!state?.connection?.selectedNumber || !featuresOf(state).incomingCalls || state.me.role !== "owner") return;
+    const key = `${state.workspace.id}:${state.me.id}:${state.connection.accountSid}`;
+    if (autoListenKey.current === key) return;
+    autoListenKey.current = key;
+    void startIncoming();
+  }, [state?.connection?.selectedNumber, state?.connection?.accountSid, state?.workspace.id, state?.me.id, state?.settings?.features?.incomingCalls]);
+  useEffect(() => {
     if (state && !featuresOf(state).incomingCalls && !incoming && !activeCall && listening !== "off") {
       incomingGeneration.current += 1;
       stopIncoming.current?.();
@@ -1039,7 +1050,7 @@ function App() {
     }
   }, [state?.settings?.features?.incomingCalls, incoming, activeCall, listening]);
   useEffect(() => {
-    if (listening !== "ready" && screen !== "calls") return;
+    if (listening !== "ready" && screen !== "calls" && screen !== "unibox") return;
     const timer = window.setInterval(() => void refresh(), 15000);
     return () => window.clearInterval(timer);
   }, [listening, screen]);
@@ -1369,14 +1380,6 @@ function App() {
                 <span>{label}</span>
                 {id === "tasks" && followUps.length + (state.tasks || []).filter((task) => !task.doneAt).length > 0 && <b>{followUps.length + (state.tasks || []).filter((task) => !task.doneAt).length}</b>}
               </button>
-              {/* Unibox: SMS and email replies in one place. Not built yet, so it can't be opened. */}
-              {id === "tasks" && (
-                <button className="nav-item nav-item--soon" type="button" disabled aria-disabled="true" title="Coming soon">
-                  <Inbox size={18} />
-                  <span>Unibox</span>
-                  <small className="nav-soon">Soon</small>
-                </button>
-              )}
             </Fragment>
           ))}
         </nav>
@@ -1607,6 +1610,7 @@ function App() {
           />
         )}
         {screen === "analytics" && <Analytics calls={scoped.calls} team={state.team} isOwner={state.me.role === "owner"} onOpenCalls={() => setScreen("calls")} />}
+        {screen === "unibox" && <Unibox messages={state.messages || []} leads={state.leads} onOpenLead={(id) => { setSelectedId(id); setScreen("queue"); }} onSetup={() => { setSettingsPage({ page: "incoming", key: Date.now() }); setScreen("settings"); }} />}
         {screen === "home" && (
           <Home
             state={state}
@@ -1727,13 +1731,23 @@ function App() {
   );
 }
 
+function Unibox({ messages, leads, onOpenLead, onSetup }: { messages: NonNullable<State["messages"]>; leads: Lead[]; onOpenLead: (id: string) => void; onSetup: () => void }) {
+  return <section className="unibox">
+    <p className="unibox__intro">Incoming text messages to your Twilio number. Email and message replies are not connected yet.</p>
+    {!messages.length ? <div className="empty-state">No incoming texts yet. <button type="button" className="text-link" onClick={onSetup}>Set up your message webhook</button>.</div> : <div className="unibox__list">{messages.map((message) => {
+      const lead = leads.find((item) => item.id === message.leadId);
+      return <article key={message.sid}><header><div>{lead ? <button type="button" className="text-link" onClick={() => onOpenLead(lead.id)}><b>{leadLabel(lead)}</b></button> : <b>{message.from || "Unknown sender"}</b>}{lead && <span>{message.from}</span>}</div><time dateTime={message.at}>{new Date(message.at).toLocaleString()}</time></header><p>{message.body || "No text content"}</p>{message.mediaCount > 0 && <small>{message.mediaCount} attachment{message.mediaCount === 1 ? "" : "s"} not available in Open Dialer yet.</small>}</article>;
+    })}</div>}
+  </section>;
+}
+
 function IncomingSetup() {
-  const [setup, setSetup] = useState<{ number: string; voiceUrl: string } | null>(null);
+  const [setup, setSetup] = useState<{ number: string; voiceUrl: string; smsUrl: string } | null>(null);
   const [error, setError] = useState("");
-  return <details className="incoming-setup" onToggle={(event) => { if (!event.currentTarget.open) return; setError(""); void api<{ number: string; voiceUrl: string }>("/api/twilio/incoming-setup").then(setSetup).catch((cause) => setError(cause instanceof Error ? cause.message : "Could not load the setup.")); }}>
-    <summary>Set up incoming calls</summary>
+  return <details className="incoming-setup" onToggle={(event) => { if (!event.currentTarget.open) return; setError(""); void api<{ number: string; voiceUrl: string; smsUrl: string }>("/api/twilio/incoming-setup").then(setSetup).catch((cause) => setError(cause instanceof Error ? cause.message : "Could not load the setup.")); }}>
+    <summary>Set up incoming calls and texts</summary>
     <div><p>Changing “A call comes in” replaces your number’s existing voice routing. Review any existing Function and plan your offline fallback before changing it. Open Dialer does not change Twilio settings automatically.</p>
-      {error ? <p className="form-error" role="alert">{error}</p> : setup ? <><label>Voice webhook for {setup.number}<input readOnly value={setup.voiceUrl} onFocus={(event) => event.currentTarget.select()} /></label><p>If your tunnel address changes, update the webhook in Twilio. This setup does not change the number’s existing routing automatically.</p><a href="https://console.twilio.com/us1/develop/phone-numbers/manage/incoming" target="_blank" rel="noreferrer">Open Twilio numbers <ExternalLink size={13} aria-hidden="true" /></a></> : <p>Loading setup…</p>}
+      {error ? <p className="form-error" role="alert">{error}</p> : setup ? <><label>Voice webhook for {setup.number}<input readOnly value={setup.voiceUrl} onFocus={(event) => event.currentTarget.select()} /></label><label>Incoming message webhook for {setup.number}<input readOnly value={setup.smsUrl} onFocus={(event) => event.currentTarget.select()} /></label><p>Set both webhooks to HTTP POST in Twilio. Changing either replaces its existing routing. If your tunnel address changes, update both URLs. Open Dialer does not change Twilio settings automatically.</p><a href="https://console.twilio.com/us1/develop/phone-numbers/manage/incoming" target="_blank" rel="noreferrer">Open Twilio numbers <ExternalLink size={13} aria-hidden="true" /></a></> : <p>Loading setup…</p>}
     </div>
   </details>;
 }
@@ -5452,7 +5466,11 @@ function BookingChecklist({ lead, campaign, criteria, onBook, onClose }: { lead:
   const complete = criteria.every((item) => typeof answers[item] === "boolean");
   const save = async () => {
     setBusy(true); setError("");
-    try { await api("/api/qualifiers", { method: "POST", body: JSON.stringify({ leadId: lead.id, campaign, answers }) }); setSaved(true); }
+    try {
+      await api("/api/qualifiers", { method: "POST", body: JSON.stringify({ leadId: lead.id, campaign, answers }) });
+      setSaved(true);
+      if (criteria.every((item) => answers[item])) onBook();
+    }
     catch (cause) { setError(cause instanceof Error ? cause.message : "Couldn't save qualifiers."); }
     finally { setBusy(false); }
   };
@@ -5466,7 +5484,7 @@ function BookingChecklist({ lead, campaign, criteria, onBook, onClose }: { lead:
         <div className="booking-checklist__items">{criteria.map((item) => <fieldset key={item} disabled={saved || busy}><legend>{item}</legend>{[true, false].map((value) => <label key={String(value)}><input type="radio" name={item} checked={answers[item] === value} onChange={() => setAnswers((current) => ({ ...current, [item]: value }))} /> {value ? "Yes" : "No"}</label>)}</fieldset>)}</div>
         {error && <p className="form-error" role="alert">{error}</p>}
         {saved && <p role="status">Answers saved{criteria.every((item) => answers[item]) ? "." : ". This lead did not meet every qualifier."}</p>}
-        <div className="task-dialog__actions"><button type="button" className="quiet-button" onClick={onClose}>{saved ? "Close" : "Cancel"}</button>{!saved ? <button type="button" className="primary-button" disabled={!complete || busy} onClick={() => void save()}>{busy ? "Saving…" : "Save answers"}</button> : <button type="button" className="primary-button" disabled={!criteria.every((item) => answers[item])} onClick={onBook}>Open booking page</button>}</div>
+        <div className="task-dialog__actions"><button type="button" className="quiet-button" onClick={onClose}>{saved ? "Close" : "Cancel"}</button>{!saved ? <button type="button" className="primary-button" disabled={!complete || busy} onClick={() => void save()}>{busy ? "Saving…" : complete && !criteria.every((item) => answers[item]) ? "Save answers" : "Next"}</button> : criteria.every((item) => answers[item]) && <button type="button" className="primary-button" onClick={onBook}>Open booking page</button>}</div>
       </section>
     </div>
   );
@@ -6069,7 +6087,7 @@ function ScriptVariablesList({ settings, leads }: { settings: Record<string, Cam
 const aiModels: Record<string, string> = { groq: "openai/gpt-oss-20b", openrouter: "google/gemma-4-26b-a4b-it:free" };
 // ---- Settings → Features & costs ----
 type Features = { transcription: boolean; captions: boolean; saveTranscripts: boolean; ai: boolean; email: boolean; sms: boolean; incomingCalls: boolean };
-const featureDefaults: Features = { transcription: false, captions: true, saveTranscripts: true, ai: true, email: true, sms: true, incomingCalls: false };
+const featureDefaults: Features = { transcription: false, captions: true, saveTranscripts: true, ai: true, email: true, sms: true, incomingCalls: true };
 const featuresOf = (state: State) => ({ ...featureDefaults, ...(state.settings?.features || {}) });
 function IncomingSettings({ state, onRefresh, onNotice, incomingActive, onOpenCalls }: { state: State; onRefresh: () => Promise<unknown>; onNotice: (message: string) => void; incomingActive: boolean; onOpenCalls: () => void }) {
   const [busy, setBusy] = useState(false);
@@ -6083,10 +6101,10 @@ function IncomingSettings({ state, onRefresh, onNotice, incomingActive, onOpenCa
     } catch (error) { onNotice(error instanceof Error ? error.message : "Could not update incoming calls."); }
     finally { setBusy(false); }
   };
-  return <section className="settings-panel"><span className="panel-kicker">Calling</span><h2>Incoming calls</h2><p>Receive calls in this browser and see incoming and missed calls in Calls. This is off until you turn it on.</p>
+  return <section className="settings-panel"><span className="panel-kicker">Calling</span><h2>Incoming calls</h2><p>Receive calls in this browser and see incoming and missed calls in Calls.</p>
     <div className="incoming-preference"><div><b>Allow incoming calls</b><p>Your Open Dialer server and its public connection must stay online. Keep this browser open and listening to answer.</p></div><FeatureSwitch label="Allow incoming calls" checked={enabled} disabled={busy || incomingActive} onChange={(next) => void change(next)} /></div>
-    {enabled && <><IncomingSetup /><button type="button" className="primary-button" onClick={onOpenCalls}>Go to Calls</button></>}
-    <div className="incoming-preference"><div><b>Unibox · Coming soon</b><p>Receiving Google email and Twilio messages in Unibox is not connected yet.</p></div></div>
+    <IncomingSetup />{enabled && <button type="button" className="primary-button" onClick={onOpenCalls}>Go to Calls</button>}
+    <div className="incoming-preference"><div><b>Incoming text messages</b><p>Configure the message webhook above to receive SMS in Unibox. Email receiving is not connected yet.</p></div></div>
   </section>;
 }
 // Twilio bills each call leg by the started minute.

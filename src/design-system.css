@@ -1510,6 +1510,14 @@ html[data-theme="light"] .mic-widget { background: #2a2a28; }
 .booking-checklist__items label { cursor: pointer; }
 .booking-checklist__items input { flex: none; width: 18px; height: 18px; margin: 0; accent-color: var(--color-accent); }
 .booking-checklist__items fieldset { display: flex; gap: var(--space-4); margin: 0; padding: var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-control); }
+.unibox { max-width: 900px; display: grid; gap: var(--space-4); }
+.unibox__intro { margin: 0; color: var(--color-text-muted); font-size: var(--font-size-body); }
+.unibox__list { display: grid; gap: var(--space-2); }
+.unibox__list article { padding: var(--space-4); border: 1px solid var(--color-border); border-radius: var(--radius-surface); background: var(--color-surface); }
+.unibox__list header { display: flex; justify-content: space-between; gap: var(--space-3); align-items: baseline; }
+.unibox__list header div { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.unibox__list header span, .unibox__list time, .unibox__list small { color: var(--color-text-muted); font-size: var(--font-size-meta); }
+.unibox__list p { margin: var(--space-2) 0 0; color: var(--color-text); white-space: pre-wrap; overflow-wrap: anywhere; }
 .booking-checklist__items legend { padding: 0 var(--space-1); color: var(--color-text); font-size: var(--font-size-body); }
 .lead-form .booking-checklist__items fieldset label { padding: 0; border: 0; background: transparent; }
 @media (max-width: 640px) { .booking-criteria__add { align-items: stretch; flex-direction: column; } }

@@ -16,7 +16,7 @@ export const roadmap: { stage: string; note: string; items: RoadmapItem[] }[] = 
     stage: "Unibox",
     note: "Every text and email with a lead, in one inbox.",
     items: [
-      { title: "Texts in and out", detail: "Replies to your Twilio number land in one thread per lead; reply from there. STOP marks the lead Do not call. Needs no DNS." },
+      { title: "Text conversations", detail: "Group incoming texts into threads and reply from Unibox. Incoming SMS is already visible as individual messages. STOP handling and attachments need more work." },
       { title: "Email replies", detail: "Needs a reply address: a free resend.app one, or your own subdomain with DNS records added in Resend.", undecided: true },
       { title: "\"Message received\" automations and AI", detail: "Start an automation when a lead replies; a one-line summary and interested / not interested / opt-out sorting per reply." },
       { title: "WhatsApp, then Facebook and Instagram", detail: "WhatsApp goes through Twilio like texts. Meta's messages need a Meta business app and approval." },

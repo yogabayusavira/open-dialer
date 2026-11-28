@@ -381,7 +381,7 @@ function appUrl(req) {
   return `http://${req.headers.host}`;
 }
 // What's switched on in Settings → Features & costs. Anything not saved yet keeps its default.
-const featureDefaults = { transcription: false, captions: true, saveTranscripts: true, ai: true, email: true, sms: true, incomingCalls: false };
+const featureDefaults = { transcription: false, captions: true, saveTranscripts: true, ai: true, email: true, sms: true, incomingCalls: true };
 function features(state) {
   return { ...featureDefaults, ...(state?.settings?.features || {}) };
 }
@@ -513,6 +513,7 @@ function visibleState(state) {
     ...state,
     leads: state.leads.filter(canSee),
     calls: state.calls.filter((call) => leadIds.has(call.leadId)),
+    messages: (state.messages || []).filter((message) => leadIds.has(message.leadId)),
     opportunities: state.opportunities.filter((item) => leadIds.has(item.leadId)),
     tasks: state.tasks.filter((task) => task.userId === currentUser().id),
     campaignSettings: Object.fromEntries(Object.entries(state.campaignSettings).filter(([name]) => campaigns.has(name))),
@@ -1326,6 +1327,24 @@ createServer(async (req, res) => {
 setInterval(() => void runDueJobs().catch((error) => console.error(`[open-dialer] ${error.message}`)), 60_000);
 
 async function route(req, res, url) {
+    if (url.pathname === "/api/twilio/voice/incoming-sms" && req.method === "POST") {
+      const ws = url.searchParams.get("ws") || "";
+      if (!ws || !safeEqual(url.searchParams.get("sig") || "", incomingSignature(ws))) return json(res, 403, { error: "Invalid message route." });
+      requestContext.getStore().ws = ws;
+      const params = await getFormBody(req);
+      const state = await readState();
+      if (!state.connection || !validTwilioSignature(req, params, state.connection) || params.AccountSid !== state.connection.accountSid) return json(res, 403, { error: "Invalid Twilio signature." });
+      const sid = String(params.MessageSid || "");
+      if (!/^SM[0-9a-f]{32}$/i.test(sid) || !state.connection.selectedNumber || phoneKey(params.To) !== phoneKey(state.connection.selectedNumber)) return json(res, 400, { error: "Unknown incoming number or message." });
+      await updateState((fresh) => {
+        fresh.messages ||= [];
+        if (fresh.messages.some((message) => message.sid === sid)) return false;
+        const from = cleanText(params.From, 40);
+        const matches = fresh.leads.filter((lead) => phoneKey(from) && phoneKey(lead.phone) === phoneKey(from));
+        fresh.messages.unshift({ sid, from, leadId: matches.length === 1 ? matches[0].id : "", body: String(params.Body || "").slice(0, 1600), at: new Date().toISOString(), mediaCount: Math.min(10, Math.max(0, Number(params.NumMedia) || 0)) });
+      });
+      return twiml(res, '<?xml version="1.0" encoding="UTF-8"?><Response></Response>');
+    }
     if (["/api/twilio/voice/incoming", "/api/twilio/voice/incoming-status", "/api/twilio/voice/incoming-result"].includes(url.pathname) && req.method === "POST") {
       const ws = url.searchParams.get("ws") || "";
       if (!ws || !safeEqual(url.searchParams.get("sig") || "", incomingSignature(ws))) return json(res, 403, { error: "Invalid incoming call route." });
@@ -2437,11 +2456,10 @@ async function route(req, res, url) {
     }
     if (url.pathname === "/api/twilio/incoming-setup" && req.method === "GET") {
       const state = await readState();
-      if (!features(state).incomingCalls) return json(res, 409, { error: "Turn on incoming calls in Settings first." });
       if (!state.connection?.selectedNumber) return json(res, 409, { error: "Connect Twilio and select a number first." });
       const voiceUrl = incomingUrl(req, currentWorkspace(), "incoming");
       if (voiceUrl.protocol !== "https:" || /^(localhost|127\.0\.0\.1|\[::1\])$/i.test(voiceUrl.hostname)) return json(res, 409, { error: "Start Open Dialer with its public HTTPS tunnel before setting up incoming calls." });
-      return json(res, 200, { number: state.connection.selectedNumber, voiceUrl: voiceUrl.toString() });
+      return json(res, 200, { number: state.connection.selectedNumber, voiceUrl: voiceUrl.toString(), smsUrl: incomingUrl(req, currentWorkspace(), "incoming-sms").toString() });
     }
     if (url.pathname === "/api/twilio/token" && req.method === "POST") {
       const state = await readState();
