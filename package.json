@@ -3,7 +3,7 @@
   "private": true,
   "license": "AGPL-3.0-only",
   "author": "Yoga Bayu Savira",
-  "version": "2.3.0",
+  "version": "0.2.3",
   "type": "module",
   "engines": {
     "node": ">=22.12.0"

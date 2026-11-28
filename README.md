@@ -7,16 +7,16 @@
 
 **An outbound calling CRM you run yourself.**
 
-[![Release](https://shieldcn.dev/github/release/yogabayusavira/open-dialer.svg?variant=branded&mode=dark&v=2.3.0)](https://github.com/yogabayusavira/open-dialer/releases/latest)
+[![Beta](https://shieldcn.dev/badge/Beta-0.2.3-f59e0b.svg?mode=dark)](https://github.com/yogabayusavira/open-dialer/releases/tag/v0.2.3)
 [![Installer build](https://shieldcn.dev/github/ci/yogabayusavira/open-dialer.svg?workflow=installer.yml&mode=dark)](https://github.com/yogabayusavira/open-dialer/actions/workflows/installer.yml)
 [![License](https://shieldcn.dev/github/license/yogabayusavira/open-dialer.svg?mode=dark)](NOTICE.md)
 <br>
-[![Windows installer](https://shieldcn.dev/badge/Windows-installer-0078D6.svg?logo=windows&mode=dark)](https://github.com/yogabayusavira/open-dialer/releases/latest)
+[![Windows installer](https://shieldcn.dev/badge/Windows-installer-0078D6.svg?logo=windows&mode=dark)](https://github.com/yogabayusavira/open-dialer/releases/tag/v0.2.3)
 [![Node.js 22+](https://shieldcn.dev/badge/Node.js-22%2B-339933.svg?logo=nodedotjs&mode=dark)](https://nodejs.org)
 [![PostgreSQL 17](https://shieldcn.dev/badge/PostgreSQL-17-4169E1.svg?logo=postgresql&mode=dark)](https://www.postgresql.org)
 [![Twilio Voice](https://shieldcn.dev/badge/Twilio-Voice-F22F46.svg?logo=twilio&mode=dark)](https://www.twilio.com/voice)
 
-[Download for Windows](https://github.com/yogabayusavira/open-dialer/releases/latest) · [Deploy on a server](#deploy-on-a-server) · [Install with an AI agent](#install-it-with-an-ai-agent)
+[Download beta for Windows](https://github.com/yogabayusavira/open-dialer/releases/tag/v0.2.3) · [Deploy on a server](#deploy-on-a-server) · [Install with an AI agent](#install-it-with-an-ai-agent)
 
 </div>
 
@@ -104,7 +104,7 @@ The Windows setup wizard installs Node.js, PostgreSQL and cloudflared for you. W
 
 ## Install on Windows
 
-1. Download **`OpenDialerSetup.exe`** from the [latest release](https://github.com/yogabayusavira/open-dialer/releases/latest).
+1. Download **`OpenDialerSetup.exe`** from the [0.2.3 beta release](https://github.com/yogabayusavira/open-dialer/releases/tag/v0.2.3).
 2. Run it. Windows may say "Windows protected your PC" because the installer isn't code-signed yet: click
    **More info → Run anyway**.
 3. The wizard shows what it will install (each with a link to read more) and asks where to install. Pick a drive with

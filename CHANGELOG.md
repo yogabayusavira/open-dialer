@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.3.0
+## 0.2.3 (beta)
 
 - Add campaign qualifiers before booking and use their Yes/No answers in automation branches.
 - Expand automations with multiple triggers, AI steps, examples and JSON export.
