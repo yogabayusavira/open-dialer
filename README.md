@@ -33,14 +33,25 @@ Settings and can be switched off. Run it on your own computer or on a server.
   - "only if" lines per lead
   - pinned lead details
   - optional AI cleanup of messy values
+  - qualifiers to check before booking, with Yes/No answers saved for each lead
 - **Voicemail drop:** record once, drop at the beep, pick a recording per lead.
 - **Leads and pipeline:** CSV import with column mapping, stages, follow-ups and tasks, do-not-call list, call history
   with export.
-- **Automations:** triggers like a call outcome or a finished transcript, then steps such as wait, send email, send
-  text, Ask AI, move stage and follow up.
+- **Automations:** triggers like a call outcome, finished transcript or answered qualifiers, then steps such as wait,
+  send email, send text, Ask AI, move stage and follow up. Branch on individual qualifier answers or whether all were met.
 - **Live transcription (optional):** captions during a call and transcripts afterwards, through Twilio. Nothing is
   recorded.
 - **Teams:** invite-only accounts, owners and callers, several companies on one install.
+
+Incoming calls are optional and off by default. An owner can enable them in Settings → Incoming calls,
+review the webhook instructions, and select Listen for calls on the Calls page. The server and its public HTTPS
+address must be reachable by Twilio, and the browser must stay open and listening. A temporary tunnel address can
+change after a restart. Incoming and missed calls are recorded only while the server receives Twilio's requests.
+
+Changing a Twilio number's incoming voice webhook replaces its existing voice routing; review any existing Function
+and plan a fallback first. A separately hosted Twilio Function can alert Discord or forward calls when the primary
+webhook is unavailable, but Open Dialer does not configure or sync that fallback. A webhook fallback alone does
+not cover a browser that fails to answer while the server is online. Unibox receiving is not implemented yet.
 
 ## Screenshots
 
@@ -133,6 +144,26 @@ Using Claude Code, Codex or another coding agent? Paste this:
 
 Open Dialer runs just as well on a server, so your team can use it from anywhere and nothing needs to stay open on your
 computer. A server has a fixed public address, so it needs no tunnel and no cloudflared.
+
+### Hosting and availability
+
+The current Open Dialer application requires a running Node.js service and PostgreSQL. Its server listens for
+requests and runs scheduled jobs in the same process; deploying this application unchanged as an event-only
+serverless function is not supported. If the application or its public connection is unavailable, its calling
+webhooks and scheduled jobs cannot run reliably. Choose hosting that keeps the service available, including when
+idle. For incoming calls in the app, a browser must also be open and listening.
+
+A serverless function can still handle Twilio call and SMS webhooks: Twilio runs the call and the function supplies
+instructions or processes an event. This is separate from hosting the full Open Dialer application. Cloudflare Tunnel
+can make a locally running Open Dialer reachable by Twilio, but it cannot keep the app online when the computer,
+app, internet connection, or tunnel is off. Temporary tunnel addresses can change on restart.
+
+For a local installation, a possible future offline inbox would use hosted functions to receive events and durable
+storage to retain them, then let Open Dialer sync them when it next runs. Gmail itself stores received email and the
+Gmail API can sync it; Twilio provides message and call records subject to its account settings and retention.
+Discord notifications can complement that storage, but syncing Discord messages would require a separate authorized
+integration. No offline inbox, Discord sync button, or hosted fallback is included yet. Review existing Twilio
+Functions and routing before making changes.
 
 You need:
 

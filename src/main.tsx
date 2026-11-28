@@ -73,7 +73,7 @@ import {
 } from "lucide-react";
 import { Call, Device } from "@twilio/voice-sdk";
 import { hoursStatus, nowIn, parseHours } from "./hours";
-import { exampleAutomations, flowGraph, n8nTemplate, openDialerExport } from "./automation-export";
+import { automationTriggers, exampleAutomations, flowGraph, n8nTemplate, openDialerExport } from "./automation-export";
 import type { Automation, AutomationStep, AutomationTrigger, ConditionOp, FlowEdge, FlowNode } from "./automation-export";
 import { money, prices } from "./prices";
 import { about } from "./about";
@@ -118,6 +118,8 @@ type CallRecord = {
   outcome: string;
   note: string;
   at: string;
+  direction?: "incoming";
+  callerNumber?: string;
   userId?: string;
   scriptCampaign?: string;
   scriptId?: string;
@@ -131,7 +133,7 @@ type Task = { id: string; title: string; details?: string; due: string; leadId: 
 type TaskFields = { title: string; details: string; due: string; leadId: string | null };
 type CampaignScript = { id: string; name: string; script: string };
 // `script` is always the text of the script in use (picked on the Scripts page); `scripts` holds all of them.
-type CampaignSettings = { script?: string; scripts?: CampaignScript[]; activeScript?: string; pdf?: { name: string; size: number; updatedAt: string }; variables?: Record<string, string>; value?: number; clean?: Record<string, CleanRule>; pinned?: string[]; transcribe?: boolean };
+type CampaignSettings = { script?: string; scripts?: CampaignScript[]; activeScript?: string; pdf?: { name: string; size: number; updatedAt: string }; variables?: Record<string, string>; value?: number; clean?: Record<string, CleanRule>; pinned?: string[]; transcribe?: boolean; bookingCriteria?: string[] };
 // The workspace's automations, n8n style: a trigger (with the campaigns it listens to, none meaning any), then
 // nodes connected into branches (see FlowNode / FlowEdge). An "If" sends the lead down Yes or No.
 const flowSteps = (item: Automation) => flowGraph(item).nodes.flatMap((node) => (node.step ? [node.step] : []));
@@ -184,6 +186,7 @@ type Screen = "home" | "queue" | "scripts" | "automations" | "voicemails" | "cam
 type CallingRegion = { campaign: string; kind: "state" | "zone"; value: string };
 type SettingsArea = "general" | "account";
 type SettingsPage =
+  | "incoming"
   | "numbers"
   | "team"
   | "fields"
@@ -249,14 +252,15 @@ async function api<T>(path: string, options?: RequestInit): Promise<T> {
 let phoneDevice: Device | null = null;
 let phoneTokenAt = 0;
 let phoneAccount = "";
+let phoneWorkspace = "";
 // The in-app phone (Twilio's browser softphone). Tokens last an hour; refresh after 50 minutes.
 // A token belongs to one Twilio account, so switching accounts in Settings starts a fresh phone.
-async function getPhone(accountSid: string) {
-  if (phoneDevice && phoneAccount !== accountSid) {
+async function getPhone(accountSid: string, workspace: string, forceRefresh = false) {
+  if (phoneDevice && (phoneAccount !== accountSid || phoneWorkspace !== workspace)) {
     phoneDevice.destroy();
     phoneDevice = null;
   }
-  if (phoneDevice && Date.now() - phoneTokenAt < 50 * 60_000) return phoneDevice;
+  if (phoneDevice && !forceRefresh && Date.now() - phoneTokenAt < 50 * 60_000) return phoneDevice;
   const { token } = await api<{ token: string }>("/api/twilio/token", { method: "POST" });
   if (phoneDevice) phoneDevice.updateToken(token);
   else {
@@ -267,6 +271,7 @@ async function getPhone(accountSid: string) {
   }
   phoneTokenAt = Date.now();
   phoneAccount = accountSid;
+  phoneWorkspace = workspace;
   return phoneDevice;
 }
 
@@ -304,7 +309,7 @@ function heardThrough(item: Automation, lead: Lead, settings: Record<string, Cam
 // connections (an If goes down Yes or No for this lead) and stopping at a Wait, as the server does.
 function automationSteps(trigger: AutomationTrigger, lead: Lead, automations: Automation[] = [], settings: Record<string, CampaignSettings>, outcome = "") {
   return automations
-    .filter((item) => item.on && item.trigger === trigger && (trigger !== "outcome" || !item.outcomes?.length || item.outcomes.includes(outcome)))
+    .filter((item) => item.on && automationTriggers(item).includes(trigger) && (trigger !== "outcome" || !item.outcomes?.length || item.outcomes.includes(outcome)))
     .flatMap((item) => {
       const campaign = heardThrough(item, lead, settings);
       if (campaign === null) return [];
@@ -384,6 +389,7 @@ function usesAppPhone(connection: Connection | null | undefined) {
 }
 
 type ActiveCall = { lead: Lead; call: Call | null; status: "connecting" | "ringing" | "in-call"; muted: boolean; startedAt: number | null; callId?: string };
+type IncomingCall = { call: Call; from: string; answered: boolean; muted: boolean };
 
 function loadScript(src: string) {
   return new Promise<void>((resolve, reject) => {
@@ -662,6 +668,7 @@ type CallStat = { lastAt: string; misses: number; lastMissAt: string; reached: b
 function callStats(calls: CallRecord[]) {
   const stats = new Map<string, CallStat>();
   for (const call of calls) { // newest first
+    if (call.direction === "incoming") continue;
     const entry = stats.get(call.leadId) || { lastAt: call.at, misses: 0, lastMissAt: "", reached: false };
     if (!entry.reached) {
       if (reachedOutcomes.includes(call.outcome)) entry.reached = true;
@@ -680,7 +687,7 @@ function resting(entry: CallStat | undefined) {
 // The calling order: leads never called first (in the order they were added), then retries, least recently called first.
 // keepPlace: called leads stay where they are (the order they were added), for working straight down a list.
 function callQueue(leads: Lead[], calls: CallRecord[], keepPlace = false) {
-  const calledIds = new Set(calls.map((call) => call.leadId));
+  const calledIds = new Set(calls.filter((call) => call.direction !== "incoming").map((call) => call.leadId));
   const stats = callStats(calls);
   const queue = leads.filter((lead) => inQueue(lead) && !resting(stats.get(lead.id)));
   if (keepPlace) return queue;
@@ -880,7 +887,7 @@ function App() {
   };
   // Which list a shortcut opens: the Leads bucket or the Calls tab. The sidebar resets both.
   const [leadsView, setLeadsView] = useState<"all" | "to-call" | "try-again" | "follow-up" | "closed">("all");
-  const [callsView, setCallsView] = useState<"conversations" | "attempts" | "callbacks">("conversations");
+  const [callsView, setCallsView] = useState<"conversations" | "attempts" | "callbacks" | "incoming" | "missed">("conversations");
   const [showLeadForm, setShowLeadForm] = useState(false);
   // "campaign" when opened from the Campaigns page, where the import must name a campaign.
   const [importOpen, setImportOpen] = useState<false | "leads" | "campaign">(false);
@@ -889,7 +896,7 @@ function App() {
   const [callingRegion, setCallingRegion] = useState<CallingRegion | null>(null);
   useEffect(() => { try { localStorage.setItem("open-dialer-campaign", campaign); } catch { /* private mode: keep it for this visit only */ } }, [campaign]);
   const [outcomeLead, setOutcomeLead] = useState<Lead | null>(null);
-  const lastStartedCall = useRef<{ leadId: string; callId: string; startedAt: number } | null>(null);
+  const lastStartedCall = useRef<{ leadId: string; callId: string; startedAt: number; campaign: string } | null>(null);
   const [editLead, setEditLead] = useState<Lead | null>(null);
   // Settings opens on this page when set (the Dashboard's Setup button opens Setup); the key remounts it there.
   const [settingsPage, setSettingsPage] = useState<{ page: SettingsPage; key: number } | null>(null);
@@ -976,8 +983,66 @@ function App() {
   }).format(new Date());
 
   const [activeCall, setActiveCall] = useState<ActiveCall | null>(null);
+  const [incoming, setIncoming] = useState<IncomingCall | null>(null);
+  const [listening, setListening] = useState<"off" | "connecting" | "ready" | "error">("off");
+  const incomingRef = useRef<IncomingCall | null>(null);
+  const activeCallRef = useRef<ActiveCall | null>(null);
+  const stopIncoming = useRef<(() => void) | null>(null);
+  const incomingGeneration = useRef(0);
+  incomingRef.current = incoming;
+  activeCallRef.current = activeCall;
   // Auto-dial: after a missed call or a saved outcome, count down and call the next lead in the queue.
   const [autoNext, setAutoNext] = useState<{ lead: Lead; seconds: number; paused: boolean; skipped: string[] } | null>(null);
+  const startIncoming = async () => {
+    if (!state?.connection || !featuresOf(state).incomingCalls || state.me.role !== "owner" || listening === "connecting") return;
+    setListening("connecting");
+    const generation = incomingGeneration.current;
+    try {
+      const device = await getPhone(state.connection.accountSid, state.workspace.id, true);
+      if (generation !== incomingGeneration.current) return;
+      const receive = (call: Call) => {
+        if (activeCallRef.current || incomingRef.current) { call.reject(); return; }
+        setAutoNext(null);
+        const next = { call, from: call.parameters.From || "Unknown caller", answered: false, muted: false };
+        incomingRef.current = next;
+        setIncoming(next);
+        const clear = () => { if (incomingRef.current?.call !== call) return; incomingRef.current = null; setIncoming(null); void refresh(); };
+        call.on("accept", () => setIncoming((current) => current?.call === call ? { ...current, answered: true } : current));
+        call.on("disconnect", clear);
+        call.on("cancel", clear);
+        call.on("reject", clear);
+        call.on("error", (error) => { clear(); setNotice(`Incoming call error: ${error.message}`); });
+        void refresh();
+      };
+      const renew = () => { void api<{ token: string }>("/api/twilio/token", { method: "POST" }).then(({ token }) => { device.updateToken(token); phoneTokenAt = Date.now(); }).catch(() => { stopIncoming.current?.(); setListening("error"); setNotice("Incoming calls disconnected. Start listening again."); }); };
+      const detach = () => { device.off("incoming", receive); device.off("tokenWillExpire", renew); device.off("unregistered", lost); stopIncoming.current = null; };
+      const lost = () => { detach(); setListening("off"); };
+      device.on("incoming", receive);
+      device.on("tokenWillExpire", renew);
+      device.on("unregistered", lost);
+      stopIncoming.current = () => { detach(); void device.unregister(); };
+      await device.register();
+      if (generation !== incomingGeneration.current) { detach(); void device.unregister(); return; }
+      setListening("ready");
+    } catch (error) {
+      stopIncoming.current?.();
+      setListening("error");
+      setNotice(error instanceof Error ? error.message : "Could not listen for incoming calls.");
+    }
+  };
+  useEffect(() => { setListening("off"); return () => { incomingGeneration.current += 1; stopIncoming.current?.(); }; }, [state?.workspace.id, state?.me.id]);
+  useEffect(() => {
+    if (state && !featuresOf(state).incomingCalls && !incoming && !activeCall && listening !== "off") {
+      incomingGeneration.current += 1;
+      stopIncoming.current?.();
+      setListening("off");
+    }
+  }, [state?.settings?.features?.incomingCalls, incoming, activeCall, listening]);
+  useEffect(() => {
+    if (listening !== "ready" && screen !== "calls") return;
+    const timer = window.setInterval(() => void refresh(), 15000);
+    return () => window.clearInterval(timer);
+  }, [listening, screen]);
   const hungUpByMe = useRef(false);
   // Set while a voicemail drop is under way, so the hang-up that follows logs it instead of asking.
   const droppedVoicemail = useRef<string | null>(null);
@@ -1005,16 +1070,16 @@ function App() {
     setNotice(message);
   };
   const startAppCall = async (lead: Lead) => {
-    if (activeCall) return;
+    if (activeCall || incomingRef.current) return;
     lastStartedCall.current = null;
     setAutoNext(null);
     hungUpByMe.current = false;
     setActiveCall({ lead, call: null, status: "connecting", muted: false, startedAt: null });
     try {
       const start = await api<{ callId: string; leadId: string; token: string; userId: string; scriptContext: string }>("/api/calls/browser-start", { method: "POST", body: JSON.stringify({ leadId: lead.id, campaign: singleCampaign }) });
-      const phone = await getPhone(state?.connection?.accountSid || "");
+      const phone = await getPhone(state?.connection?.accountSid || "", state?.workspace.id || "");
       const call = await phone.connect({ params: { leadId: start.leadId, callId: start.callId, token: start.token, userId: start.userId, scriptContext: start.scriptContext || "" } });
-      lastStartedCall.current = { leadId: lead.id, callId: start.callId, startedAt: Date.now() };
+      lastStartedCall.current = { leadId: lead.id, callId: start.callId, startedAt: Date.now(), campaign: singleCampaign };
       setActiveCall((current) => current && { ...current, call, callId: start.callId });
       const end = (message?: string, isError = false) => {
         setActiveCall(null);
@@ -1062,7 +1127,7 @@ function App() {
     }
   };
   useEffect(() => {
-    if (!autoNext || autoNext.paused || activeCall) return;
+    if (!autoNext || autoNext.paused || activeCall || incoming) return;
     if (autoNext.seconds <= 0) {
       const lead = state?.leads.find((item) => item.id === autoNext.lead.id) || autoNext.lead;
       setAutoNext(null);
@@ -1071,8 +1136,9 @@ function App() {
     }
     const timer = window.setTimeout(() => setAutoNext((current) => current && { ...current, seconds: current.seconds - 1 }), 1000);
     return () => window.clearTimeout(timer);
-  }, [autoNext, activeCall]);
+  }, [autoNext, activeCall, incoming]);
   const prepareCall = async (lead: Lead) => {
+    if (incomingRef.current) return showError("Finish the incoming call before starting another call.");
     if (usesAppPhone(state?.connection)) return startAppCall(lead);
     lastStartedCall.current = null;
     try {
@@ -1080,7 +1146,7 @@ function App() {
         method: "POST",
         body: JSON.stringify({ leadId: lead.id, campaign: singleCampaign }),
       });
-      lastStartedCall.current = { leadId: lead.id, callId: started.callId, startedAt: Date.now() };
+      lastStartedCall.current = { leadId: lead.id, callId: started.callId, startedAt: Date.now(), campaign: singleCampaign };
       await refresh();
       setNotice(`Ringing ${state?.connection?.bridgeNumber?.startsWith("sip:") ? "Zoiper" : "your phone"} now. Answer it to connect with ${leadLabel(lead)}.`);
     } catch (error) {
@@ -1129,6 +1195,7 @@ function App() {
     }
   };
   const [scriptFor, setScriptFor] = useState<string | null>(null);
+  const [bookingCheck, setBookingCheck] = useState<{ lead: Lead; campaign: string; criteria: string[] } | null>(null);
   // Which part of the campaign Settings popup opens first (Scripts and Automations link straight to one).
   const [scriptTab, setScriptTab] = useState<CampaignTab>("script");
   // Which of the campaign's scripts the dialog edits: an id, "new" for a new one, or undefined for the one in use.
@@ -1177,6 +1244,9 @@ function App() {
     }
   };
   const signOut = async () => {
+    stopIncoming.current?.();
+    if (phoneDevice) { phoneDevice.destroy(); phoneDevice = null; }
+    setListening("off");
     await api("/api/session", { method: "DELETE" }).catch(() => {});
     setState(null);
     setNeedsLogin(true);
@@ -1245,6 +1315,19 @@ function App() {
   const campaigns = allCampaigns(state.leads, state.campaignSettings || {});
   // One campaign for the whole app, picked anywhere. The first campaign is the default; "All campaigns" only when chosen.
   const singleCampaign = campaigns.includes(campaign) ? campaign : campaigns[0] || "";
+  const startBooking = async (lead: Lead) => {
+    try {
+      const fresh = await refresh();
+      if (!fresh) return showError("Couldn't load the latest campaign qualifiers. Try again.");
+      const call = lastStartedCall.current;
+      const selected = call?.leadId === lead.id ? call.campaign : (lead.campaigns?.includes(singleCampaign) ? singleCampaign : "");
+      const criteria = selected ? fresh.campaignSettings?.[selected]?.bookingCriteria || [] : bookingCriteriaFor(lead, fresh.campaignSettings || {});
+      if (criteria.length) return setBookingCheck({ lead, campaign: selected || scriptCampaignOf(lead, fresh.campaignSettings || {}) || lead.campaigns?.[0] || "", criteria });
+      const url = fresh.settings?.bookingUrl;
+      if (!url) return showError("Add your Calendly or Cal.com link first: Settings → General → Booking link.");
+      await openBooking(url, lead.name);
+    } catch (error) { showError(error instanceof Error ? error.message : "Couldn't open the booking page."); }
+  };
   const activeCampaign = campaign === allCampaignsValue ? "" : singleCampaign;
   const scopeTo = (name: string) => {
     if (!name) return state;
@@ -1254,6 +1337,7 @@ function App() {
   };
   // Pages that can show every campaign follow activeCampaign; the Dialer and Scripts always work on one.
   const scoped = scopeTo(activeCampaign);
+  const scopedCallIds = new Set(scoped.calls.map((call) => call.id));
   const dialerScoped = scopeTo(singleCampaign);
   const scopedSelected = dialerScoped.leads.find((lead) => lead.id === selected?.id) || dialerScoped.leads[0];
   // Pages that work on one campaign ask for one when "All campaigns" is picked; pages that don't use a campaign say so.
@@ -1360,9 +1444,7 @@ function App() {
               }
             }}
             onBook={() => {
-              const url = state.settings?.bookingUrl;
-              if (!url) return showError("Add your Calendly or Cal.com link first: Settings → General → Booking link.");
-              openBooking(url, activeCall.lead.name).catch((error) => showError(error instanceof Error ? error.message : "Couldn't open the booking page."));
+              void startBooking(activeCall.lead);
             }}
           />
         )}
@@ -1393,6 +1475,11 @@ function App() {
             </button>
           </div>
         )}
+        {incoming && <div className="incoming-call" role="region" aria-label={incoming.answered ? "Incoming call in progress" : "Incoming call"} aria-live="polite">
+          <span className="incoming-call__icon"><PhoneCall size={20} aria-hidden="true" /></span>
+          <div><b>{incoming.answered ? "Incoming call connected" : "Incoming call"}</b><span>{incoming.from}</span></div>
+          <div className="incoming-call__actions">{incoming.answered ? <><button type="button" className="quiet-button" aria-pressed={incoming.muted} onClick={() => { incoming.call.mute(!incoming.muted); setIncoming({ ...incoming, muted: !incoming.muted }); }}>{incoming.muted ? "Unmute" : "Mute"}</button><button type="button" className="quiet-button" onClick={() => incoming.call.disconnect()}>Hang up</button></> : <><button type="button" className="quiet-button" onClick={() => incoming.call.reject()}>Decline</button><button type="button" className="primary-button" onClick={() => incoming.call.accept()}>Answer</button></>}</div>
+        </div>}
         <div className="page-enter" key={`content-${screen}`}>
         {screen === "queue" && allPicked && <PickCampaign title="The Dialer calls one campaign at a time" body="Pick the campaign to call. The sidebar switches to it too." campaigns={campaigns} detail={(name) => { const count = scopeTo(name).leads.length; return `${count} lead${count === 1 ? "" : "s"}`; }} onPick={setCampaign} />}
         {screen === "queue" && !allPicked && scopedSelected && (
@@ -1446,9 +1533,16 @@ function App() {
         {screen === "calls" && (
           <CallHistory
             key={callsView}
-            calls={scoped.calls}
+            calls={state.calls.filter((call) => call.direction === "incoming" || scopedCallIds.has(call.id))}
             leads={state.leads}
             initialView={callsView}
+            isOwner={state.me.role === "owner"}
+            listening={listening}
+            incomingEnabled={featuresOf(state).incomingCalls}
+            onIncomingSettings={() => { setSettingsPage({ page: "incoming", key: Date.now() }); setScreen("settings"); }}
+            incomingActive={Boolean(incoming || activeCall)}
+            onListen={() => void startIncoming()}
+            onStopListening={() => { stopIncoming.current?.(); setListening("off"); }}
             onOpenLead={(id) => { setSelectedId(id); setScreen("queue"); }}
             onStartDialing={() => setScreen("leads")}
             onOpenDialer={() => {
@@ -1560,6 +1654,8 @@ function App() {
             fields={state.settings?.fields}
             onRefresh={refresh}
             onNotice={setNotice}
+            incomingActive={Boolean(incoming || activeCall)}
+            onOpenCalls={() => { setCallsView("incoming"); setScreen("calls"); }}
           />
         )}
         </div>
@@ -1619,15 +1715,27 @@ function App() {
       )}
       {importOpen && <ImportLeads campaigns={[...new Set([...campaigns, ...Object.keys(state.campaignSettings || {})])]} settings={state.campaignSettings || {}} fields={state.settings?.fields} defaultCampaign={importOpen === "campaign" ? singleCampaign : activeCampaign} requireCampaign={importOpen === "campaign"} onClose={() => setImportOpen(false)} onSaved={async (message, name) => { setImportOpen(false); await refresh(); notifyWith(message, "Start calling", () => { setCampaign(name); setScreen("queue"); }); }} />}
       {dncOpen && <DncList onClose={() => setDncOpen(false)} onSaved={async (message) => { setDncOpen(false); await refresh(); setNotice(message); }} />}
-      {outcomeLead && <CallOutcome lead={outcomeLead} callId={lastStartedCall.current?.leadId === outcomeLead.id && Date.now() - lastStartedCall.current.startedAt < 6 * 60 * 60 * 1000 ? lastStartedCall.current.callId : undefined} automations={state.automations} settings={state.campaignSettings || {}} bookingUrl={state.settings?.bookingUrl || ""} onBook={() => openBooking(state.settings!.bookingUrl!, outcomeLead.name).catch((error) => showError(error instanceof Error ? error.message : "Couldn't open the booking page."))} onClose={() => setOutcomeLead(null)} onSaved={async (outcome) => {
+      {outcomeLead && <CallOutcome lead={outcomeLead} callId={lastStartedCall.current?.leadId === outcomeLead.id && Date.now() - lastStartedCall.current.startedAt < 6 * 60 * 60 * 1000 ? lastStartedCall.current.callId : undefined} automations={state.automations} settings={state.campaignSettings || {}} bookingUrl={state.settings?.bookingUrl || ""} onBook={() => void startBooking(outcomeLead)} onClose={() => setOutcomeLead(null)} onSaved={async (outcome) => {
         lastStartedCall.current = null;
         setOutcomeLead(null);
         advanceFrom(await refresh(), outcomeLead, `${outcome} saved for ${leadLabel(outcomeLead)}.`);
       }} />}
+      {bookingCheck && <BookingChecklist lead={bookingCheck.lead} campaign={bookingCheck.campaign} criteria={bookingCheck.criteria} onClose={() => setBookingCheck(null)} onBook={() => { const url = state.settings?.bookingUrl; if (!url) return showError("Add your Calendly or Cal.com link first: Settings → General → Booking link."); setBookingCheck(null); void openBooking(url, bookingCheck.lead.name).catch((error) => showError(error instanceof Error ? error.message : "Couldn't open the booking page.")); }} />}
       {editLead && <LeadForm lead={editLead} campaigns={campaigns} fields={state.settings?.fields} onClose={() => setEditLead(null)} onSaved={async () => { setEditLead(null); await refresh(); setNotice("Lead updated."); }} onDeleted={async () => { const name = leadLabel(editLead); setEditLead(null); if (selectedId === editLead.id) setSelectedId(null); await refresh(); setNotice(`${name} deleted.`); }} />}
       {tourAt !== null && <SetupTour steps={setupSteps(state)} start={tourAt} onScreen={setScreen} onClose={() => setTourAt(null)} />}
     </main>
   );
+}
+
+function IncomingSetup() {
+  const [setup, setSetup] = useState<{ number: string; voiceUrl: string } | null>(null);
+  const [error, setError] = useState("");
+  return <details className="incoming-setup" onToggle={(event) => { if (!event.currentTarget.open) return; setError(""); void api<{ number: string; voiceUrl: string }>("/api/twilio/incoming-setup").then(setSetup).catch((cause) => setError(cause instanceof Error ? cause.message : "Could not load the setup.")); }}>
+    <summary>Set up incoming calls</summary>
+    <div><p>Changing “A call comes in” replaces your number’s existing voice routing. Review any existing Function and plan your offline fallback before changing it. Open Dialer does not change Twilio settings automatically.</p>
+      {error ? <p className="form-error" role="alert">{error}</p> : setup ? <><label>Voice webhook for {setup.number}<input readOnly value={setup.voiceUrl} onFocus={(event) => event.currentTarget.select()} /></label><p>If your tunnel address changes, update the webhook in Twilio. This setup does not change the number’s existing routing automatically.</p><a href="https://console.twilio.com/us1/develop/phone-numbers/manage/incoming" target="_blank" rel="noreferrer">Open Twilio numbers <ExternalLink size={13} aria-hidden="true" /></a></> : <p>Loading setup…</p>}
+    </div>
+  </details>;
 }
 
 function CallHistory({
@@ -1638,16 +1746,30 @@ function CallHistory({
   onUpgrade,
   initialView,
   onOpenLead,
+  isOwner,
+  listening,
+  incomingActive,
+  onListen,
+  onStopListening,
+  incomingEnabled,
+  onIncomingSettings,
 }: {
   calls: CallRecord[];
   leads: Lead[];
   onStartDialing: () => void;
   onOpenDialer: () => void;
   onUpgrade: () => void;
-  initialView: "conversations" | "attempts" | "callbacks";
+  initialView: "conversations" | "attempts" | "callbacks" | "incoming" | "missed";
   onOpenLead: (id: string) => void;
+  isOwner: boolean;
+  listening: "off" | "connecting" | "ready" | "error";
+  incomingActive: boolean;
+  onListen: () => void;
+  onStopListening: () => void;
+  incomingEnabled: boolean;
+  onIncomingSettings: () => void;
 }) {
-  const [view, setView] = useState(initialView);
+  const [view, setView] = useState<"conversations" | "attempts" | "callbacks" | "incoming" | "missed">(initialView);
   const [query, setQuery] = useState("");
   const [range, setRange] = useState("Last 30 days");
   const [outcome, setOutcome] = useState("All outcomes");
@@ -1655,12 +1777,12 @@ function CallHistory({
   const cutoff = range === "All time" ? 0 : Date.now() - ({ "Last 7 days": 7, "Last 30 days": 30, "Last 90 days": 90 }[range] || 30) * 86_400_000;
   const entries = calls
     .map((call) => ({ ...call, lead: leads.find((lead) => lead.id === call.leadId) }))
-    .filter((call) => call.lead && new Date(call.at).getTime() >= cutoff)
-    .filter((call) => view === "callbacks" ? call.outcome === "Callback" : view === "conversations" ? ["Interested", "Meeting booked", "Callback", "Maybe later", "Not interested"].includes(call.outcome) || Boolean(call.transcript?.length) : true)
+    .filter((call) => (call.lead || call.direction === "incoming") && new Date(call.at).getTime() >= cutoff)
+    .filter((call) => view === "incoming" ? call.direction === "incoming" : view === "missed" ? call.direction === "incoming" && call.outcome === "Missed" : call.direction !== "incoming" && (view === "callbacks" ? call.outcome === "Callback" : view === "conversations" ? ["Interested", "Meeting booked", "Callback", "Maybe later", "Not interested"].includes(call.outcome) || Boolean(call.transcript?.length) : true))
     .filter((call) => outcome === "All outcomes" || call.outcome === outcome)
-    .filter((call) => [call.lead?.name, call.lead?.company, call.lead?.phone, call.outcome, call.note].join(" ").toLowerCase().includes(query.toLowerCase()));
+    .filter((call) => [call.lead?.name, call.lead?.company, call.lead?.phone, call.callerNumber, call.outcome, call.note].join(" ").toLowerCase().includes(query.toLowerCase()));
   const exportCalls = () => {
-    const lines = [["Date", "Lead", "Company", "Phone", "Outcome", "Note"], ...entries.map((call) => [new Date(call.at).toLocaleString(), call.lead ? leadLabel(call.lead) : "", call.lead?.company || "", call.lead ? formatPhone(call.lead.phone, call.lead.extension) : "", call.outcome, call.note])];
+    const lines = [["Date", "Direction", "Lead", "Company", "Phone", "Outcome", "Note"], ...entries.map((call) => [new Date(call.at).toLocaleString(), call.direction === "incoming" ? "Incoming" : "Outgoing", call.lead ? leadLabel(call.lead) : "", call.lead?.company || "", call.callerNumber || (call.lead ? formatPhone(call.lead.phone, call.lead.extension) : ""), call.outcome, call.note])];
     const csv = lines.map((row) => row.map((item) => `"${String(item).replaceAll('"', '""')}"`).join(",")).join("\n");
     const href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
     const anchor = document.createElement("a");
@@ -1669,7 +1791,7 @@ function CallHistory({
     anchor.click();
     URL.revokeObjectURL(href);
   };
-  const subtitle = view === "conversations" ? `${entries.length} recorded connects` : view === "attempts" ? `${entries.length} recorded call attempts` : `${entries.length} callbacks`;
+  const subtitle = view === "conversations" ? `${entries.length} recorded connects` : view === "attempts" ? `${entries.length} recorded call attempts` : view === "incoming" ? `${entries.length} incoming calls` : view === "missed" ? `${entries.length} missed calls` : `${entries.length} callbacks`;
 
   return (
     <section className="calls-page" aria-label="Calls">
@@ -1684,6 +1806,8 @@ function CallHistory({
           </button>
         </div>
       </header>
+
+      {isOwner && <section className="incoming-status" aria-label="Incoming calling"><div><b>Incoming calls</b><span>{!incomingEnabled ? "Incoming calls are off" : listening === "ready" ? "Listening in this browser" : listening === "connecting" ? "Connecting…" : listening === "error" ? "Not listening — try again" : "Not listening in this browser"}</span></div>{!incomingEnabled ? <button type="button" className="quiet-button" onClick={onIncomingSettings}>Open settings</button> : listening === "ready" ? <button type="button" className="quiet-button" disabled={incomingActive} onClick={onStopListening}>Stop listening</button> : <button type="button" className="quiet-button" disabled={listening === "connecting" || incomingActive} onClick={onListen}>Listen for calls</button>}</section>}
 
       <div className="calls-limit" aria-label="Call history status">
         <strong>{calls.length} calls recorded</strong>
@@ -1713,6 +1837,8 @@ function CallHistory({
         >
           Callbacks
         </button>
+        <button className={view === "incoming" ? "is-active" : ""} aria-selected={view === "incoming"} onClick={() => { setView("incoming"); setOutcome("All outcomes"); }}>Incoming</button>
+        <button className={view === "missed" ? "is-active" : ""} aria-selected={view === "missed"} onClick={() => { setView("missed"); setOutcome("All outcomes"); }}>Missed</button>
       </div>
 
       {!isCallbacks && (
@@ -1734,7 +1860,7 @@ function CallHistory({
               <option>All time</option>
             </select>
           </label>
-          <label className="calls-select">
+          {view !== "incoming" && view !== "missed" && <label className="calls-select">
             <select value={outcome} onChange={(event) => setOutcome(event.target.value)} aria-label="Call outcome">
               <option>All outcomes</option>
               <option>Interested</option>
@@ -1744,11 +1870,11 @@ function CallHistory({
               <option>Didn't connect</option>
               <option>Call ended</option>
             </select>
-          </label>
+          </label>}
         </div>
       )}
 
-      {!entries.length ? <div className="calls-empty"><p>{!calls.length ? "Your call history starts here." : isCallbacks ? "No callbacks match this view." : "No calls match this view."}</p><span>{!calls.length ? <>Make or log a call to see its result here. <button type="button" onClick={onStartDialing}>Open leads →</button></> : <>Try another view or date range. <button type="button" onClick={() => { setQuery(""); setOutcome("All outcomes"); setRange("All time"); setView("attempts"); }}>Show all attempts →</button></>}</span></div> : <div className="call-history-list">{entries.map((call) => <article key={call.id}><div><button type="button" className="text-link" onClick={() => call.lead && onOpenLead(call.lead.id)}><b>{call.lead && leadLabel(call.lead)}</b></button><small>{call.lead?.company} · {call.lead && formatPhone(call.lead.phone, call.lead.extension)}</small></div><Status tone={call.outcome === "Do not call" || call.outcome === "Didn't connect" ? "alert" : call.outcome === "In progress" || call.outcome === "Call ended" ? "quiet" : "good"}>{call.outcome}</Status><div><small>{dueLabel(call.at).text}{call.seconds ? ` · ${clockOf(call.seconds)}` : ""}</small>{call.note && <p>{call.note}</p>}{call.transcript?.length ? <details className="call-transcript"><summary>Transcript · {call.transcript.length} line{call.transcript.length === 1 ? "" : "s"}</summary>{call.transcript.map((line, index) => <p key={index} className={`is-${line.who}`}><b>{line.who === "you" ? "You" : "Them"}</b> {line.text}</p>)}</details> : null}</div></article>)}</div>}
+      {!entries.length ? <div className="calls-empty"><p>{view === "incoming" ? "No incoming calls in this view." : view === "missed" ? "No missed calls in this view." : !calls.length ? "Your call history starts here." : isCallbacks ? "No callbacks match this view." : "No calls match this view."}</p><span>{view === "incoming" || view === "missed" ? "Incoming calls appear after the Twilio number is configured." : !calls.length ? <>Make or log a call to see its result here. <button type="button" onClick={onStartDialing}>Open leads →</button></> : <>Try another view or date range. <button type="button" onClick={() => { setQuery(""); setOutcome("All outcomes"); setRange("All time"); setView("attempts"); }}>Show all attempts →</button></>}</span></div> : <div className="call-history-list">{entries.map((call) => <article key={call.id}><div>{call.lead ? <button type="button" className="text-link" onClick={() => onOpenLead(call.lead!.id)}><b>{leadLabel(call.lead)}</b></button> : <b>Unknown caller</b>}<small>{call.direction === "incoming" ? `Incoming · ${call.callerNumber || "Unknown number"}` : `${call.lead?.company} · ${call.lead ? formatPhone(call.lead.phone, call.lead.extension) : ""}`}</small></div><Status tone={call.outcome === "Missed" || call.outcome === "Do not call" || call.outcome === "Didn't connect" ? "alert" : call.outcome === "Incoming" || call.outcome === "In progress" || call.outcome === "Call ended" ? "quiet" : "good"}>{call.outcome}</Status><div><small>{dueLabel(call.at).text}{call.seconds ? ` · ${clockOf(call.seconds)}` : ""}</small>{call.note && <p>{call.note}</p>}{call.transcript?.length ? <details className="call-transcript"><summary>Transcript · {call.transcript.length} line{call.transcript.length === 1 ? "" : "s"}</summary>{call.transcript.map((line, index) => <p key={index} className={`is-${line.who}`}><b>{line.who === "you" ? "You" : "Them"}</b> {line.text}</p>)}</details> : null}</div></article>)}</div>}
     </section>
   );
 }
@@ -1971,6 +2097,7 @@ function callAttempts(calls: CallRecord[]) {
   const attempts: { leadId: string; at: string; conversation: boolean }[] = [];
   const last = new Map<string, { at: number; index: number }>();
   for (const call of [...calls].sort((left, right) => left.at.localeCompare(right.at))) {
+    if (call.direction === "incoming") continue;
     const at = new Date(call.at).getTime();
     const previous = last.get(call.leadId);
     if (previous && at - previous.at <= 120_000) {
@@ -2078,7 +2205,7 @@ function Analytics({ calls, team, isOwner, onOpenCalls }: { calls: CallRecord[];
   useEffect(() => { try { localStorage.setItem("open-dialer-analytics-range", String(range)); } catch { /* private mode */ } }, [range]);
   const today = new Date();
   const since = new Date(today.getFullYear(), today.getMonth(), today.getDate() - (range - 1)).toISOString();
-  const inRange = calls.filter((call) => call.at >= since);
+  const inRange = calls.filter((call) => call.direction !== "incoming" && call.at >= since);
   const attempts = callAttempts(inRange);
   const conversations = attempts.filter((attempt) => attempt.conversation).length;
   // How each call ended: the outcome you logged, else what Twilio reported.
@@ -2271,7 +2398,7 @@ function DashboardBanner({ state, selected, setup, onStart, onAddLead, onGuide, 
   }, []);
   const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
   const endOfDay = startOfDay + 86_400_000;
-  const callsToday = state.calls.filter((call) => new Date(call.at).getTime() >= startOfDay);
+  const callsToday = state.calls.filter((call) => call.direction !== "incoming" && new Date(call.at).getTime() >= startOfDay);
   const attemptsToday = callAttempts(callsToday);
   const followUpsDue = state.leads.filter((lead) => lead.status === "Follow-up" && !lead.dnc && (!/^\d{4}-\d{2}-\d{2}/.test(lead.due) || new Date(lead.due).getTime() < endOfDay)).length;
   const toCall = state.leads.filter(inQueue).length;
@@ -2381,7 +2508,7 @@ function Queue({
   const [view, setView] = useState<"all" | "new" | "callbacks">(() => { try { return (localStorage.getItem("open-dialer-queue-view") as "all" | "new" | "callbacks") || "all"; } catch { return "all"; } });
   const [order, setOrder] = useState<"queue" | "inplace" | "newest" | "location">(() => { try { const saved = localStorage.getItem("open-dialer-queue-order"); return saved === "newest" || saved === "location" || saved === "inplace" ? saved : "queue"; } catch { return "queue"; } });
   const upcoming = callQueue(state.leads, state.calls, order === "inplace").filter((lead) => !region || matchesCallingRegion(lead, region));
-  const calledIds = new Set(state.calls.map((call) => call.leadId));
+  const calledIds = new Set(state.calls.filter((call) => call.direction !== "incoming").map((call) => call.leadId));
   // The lead auto-dial goes to after this one (same rule as nextInQueue).
   const nextId = order === "inplace" ? upcoming[upcoming.findIndex((lead) => lead.id === selected.id) + 1]?.id : upcoming.find((lead) => lead.id !== selected.id)?.id;
   // Keep the lead being called in view as the list scrolls on its own.
@@ -2704,7 +2831,7 @@ function LeadList({
   const [segment, setSegment] = useState<
     "all" | "to-call" | "try-again" | "follow-up" | "closed"
   >(initialSegment);
-  const calledIds = new Set(calls.map((call) => call.leadId));
+  const calledIds = new Set(calls.filter((call) => call.direction !== "incoming").map((call) => call.leadId));
   const groups = {
     // New splits by call history: never called vs called without reaching anyone.
     "to-call": leads.filter((lead) => !lead.dnc && lead.status === "New" && !calledBefore(lead, calledIds)),
@@ -3174,6 +3301,11 @@ function campaignScripts(settings: CampaignSettings): CampaignScript[] {
 
 function scriptCampaignOf(lead: Lead, settings: Record<string, CampaignSettings>) {
   return lead.campaigns?.find((name) => settings[name]?.script || settings[name]?.pdf);
+}
+
+function bookingCriteriaFor(lead: Lead, settings: Record<string, CampaignSettings>) {
+  const campaign = scriptCampaignOf(lead, settings) || lead.campaigns?.[0] || "";
+  return settings[campaign]?.bookingCriteria || [];
 }
 // What still needs AI cleanup for these leads: variables with an example or notes whose value has no cleaned version yet.
 function cleanupItems(leads: Lead[], settings: Record<string, CampaignSettings>, force = false, selectedCampaign?: string) {
@@ -3647,7 +3779,7 @@ function VariableMap({ names, value, columns, onChange, auto }: { names: string[
 // Add or edit a campaign's script: write it in the live editor and/or upload a PDF.
 // One campaign's settings, one part at a time from a sidebar: General (name, deal value, leads), Script (text, PDF),
 // Variables (what fills each {{variable}}, and how AI should clean it). Every part stays mounted, so switching keeps edits.
-type CampaignTab = "general" | "script" | "variables";
+type CampaignTab = "general" | "script" | "variables" | "booking";
 function ScriptDialog({ campaign, initialTab = "script", scriptId, settings, columns, leads, aiReady, vault = [], onOpenVault = () => {}, onImport, onViewPdf, onClose, onChanged }: { campaign: string; initialTab?: CampaignTab; scriptId?: string; settings: CampaignSettings; columns: string[]; leads: Lead[]; aiReady: boolean; vault?: Recording[]; onOpenVault?: () => void; onImport: () => void; onViewPdf: () => void; onClose: () => void; onChanged: (message: string, close: boolean, name: string) => Promise<void> }) {
   const editorRef = useRef<HTMLDivElement | null>(null);
   // An empty campaign name means a new campaign: name it, write the script, then import its leads.
@@ -3661,6 +3793,8 @@ function ScriptDialog({ campaign, initialTab = "script", scriptId, settings, col
   const [text, setText] = useState(initialText);
   const [variables, setVariables] = useState<Record<string, string>>(settings.variables || {});
   const [clean, setClean] = useState<Record<string, CleanRule>>(settings.clean || {});
+  const [bookingCriteria, setBookingCriteria] = useState(settings.bookingCriteria || []);
+  const [criterion, setCriterion] = useState("");
   const [tab, setTab] = useState<CampaignTab>(isNew ? "general" : initialTab);
   const names = scriptVariables(text);
   const [busy, setBusy] = useState(false);
@@ -3690,7 +3824,7 @@ function ScriptDialog({ campaign, initialTab = "script", scriptId, settings, col
     const used = new Set([...scriptVariables(script), ...scripts.filter((item) => item.id !== editing?.id).flatMap((item) => scriptVariables(item.script))]);
     const kept = Object.fromEntries(Object.entries(variables).filter(([key, source]) => source && used.has(key)));
     const rules = Object.fromEntries(Object.entries(clean).filter(([key, rule]) => used.has(key) && (rule.to.trim() || rule.notes.trim())));
-    void run(() => api("/api/campaigns/script", { method: "PUT", body: JSON.stringify({ campaign: name.trim(), script, scriptId: editing?.id || "new", scriptName: scriptName.trim(), variables: kept, clean: rules, value: value.replace(/[$,\s]/g, "") }) }), isNew ? `${name.trim()} created.` : `${scriptName.trim() || "Script"} saved.`, true);
+    void run(() => api("/api/campaigns/script", { method: "PUT", body: JSON.stringify({ campaign: name.trim(), script, scriptId: editing?.id || "new", scriptName: scriptName.trim(), variables: kept, clean: rules, value: value.replace(/[$,\s]/g, ""), bookingCriteria: [...bookingCriteria, criterion.trim()].filter(Boolean) }) }), isNew ? `${name.trim()} created.` : `${name.trim()} settings saved.`, true);
   };
   const upload = (file: File | undefined) => {
     if (!file) return;
@@ -3709,7 +3843,7 @@ function ScriptDialog({ campaign, initialTab = "script", scriptId, settings, col
         {error && <p className="form-error" role="alert">{error}</p>}
         <div className="campaign-settings__body">
           <nav className="campaign-settings__nav" aria-label="Campaign settings">
-            {([["general", "General"], ["script", "Script"], ["variables", "Variables"]] as [CampaignTab, string][]).map(([id, label]) => (
+            {([["general", "General"], ["script", "Script"], ["variables", "Variables"], ["booking", "Qualifiers"]] as [CampaignTab, string][]).map(([id, label]) => (
               <button key={id} type="button" className={tab === id ? "is-active" : ""} aria-current={tab === id ? "page" : undefined} onClick={() => setTab(id)}>
                 {label}{id === "variables" && names.length > 0 && <small>{names.length}</small>}
               </button>
@@ -3774,6 +3908,14 @@ function ScriptDialog({ campaign, initialTab = "script", scriptId, settings, col
                   ))}
                 </>
               ) : <p className="campaign-settings__hint">No variables yet. Add one in the script with the Variable button, like {"{{first_name}}"}.</p>}
+            </section>
+            <section hidden={tab !== "booking"} className="campaign-settings__section">
+              <p className="campaign-settings__hint">Add the criteria a lead should meet before booking. Leave the list empty to open the booking page straight away.</p>
+              <div className="booking-criteria__add">
+                <input aria-label="Qualifier" value={criterion} onChange={(event) => setCriterion(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); const next = criterion.trim(); if (next && bookingCriteria.length < 12) { setBookingCriteria((current) => [...current, next]); setCriterion(""); } } }} placeholder="e.g. Confirm this is the right contact" maxLength={160} disabled={bookingCriteria.length >= 12} />
+                <button type="button" className="quiet-button" onClick={() => { const next = criterion.trim(); if (next) { setBookingCriteria((current) => [...current, next]); setCriterion(""); } }} disabled={!criterion.trim() || bookingCriteria.length >= 12}>Add</button>
+              </div>
+              {bookingCriteria.length ? <ul className="booking-criteria__list">{bookingCriteria.map((item, index) => <li key={`${item}-${index}`}><span>{item}</span><button type="button" className="icon-button" aria-label={`Remove ${item}`} onClick={() => setBookingCriteria((current) => current.filter((_, itemIndex) => itemIndex !== index))}><X size={16} /></button></li>)}</ul> : <p className="campaign-settings__hint">No qualifiers for this campaign yet.</p>}
             </section>
           </div>
         </div>
@@ -4359,6 +4501,7 @@ function ScriptsPage({ leads, calls, settings, campaign, onPick, onEdit, onChang
 
 // ---- Automations, n8n style ----
 const triggerInfo: Record<AutomationTrigger, { title: string; detail: string; icon: typeof PhoneCall }> = {
+  qualified: { title: "Qualifiers answered", detail: "When a caller saves a lead's qualifier answers", icon: ListChecks },
   lead: { title: "Lead comes up", detail: "When a lead opens on the call screen", icon: UserRound },
   outcome: { title: "Call outcome logged", detail: "After you log how a call went", icon: ClipboardList },
   voicemail: { title: "Voicemail dropped", detail: "When you press Drop voicemail at the beep", icon: Voicemail },
@@ -4368,6 +4511,7 @@ const stepInfo: Record<AutomationStep["type"], { title: string; detail: string; 
   if: { title: "If", detail: "Check the lead, then go down Yes or No", icon: Filter },
   say: { title: "Show a line", detail: "A line to say, at the top of the call screen", icon: MessageSquare },
   ask: { title: "Ask AI", detail: "Ask about the call and save the answer to a lead field", icon: Sparkles },
+  ai: { title: "AI", detail: "Run your prompts and pass the output to later steps", icon: Sparkles },
   wait: { title: "Wait", detail: "Pause, then carry on with the next steps", icon: Hourglass },
   email: { title: "Send email", detail: "Email the lead from your own domain (Settings → Email)", icon: Mail },
   sms: { title: "Send text", detail: "Text the lead from your Twilio number", icon: Send },
@@ -4376,12 +4520,13 @@ const stepInfo: Record<AutomationStep["type"], { title: string; detail: string; 
   followup: { title: "Follow up later", detail: "Set the follow-up some business days out", icon: CalendarClock },
 };
 // Which steps make sense after each trigger.
-const stepsFor: Record<AutomationTrigger, AutomationStep["type"][]> = { lead: ["if", "say"], outcome: ["if", "wait", "email", "sms", "stage", "followup"], voicemail: ["if", "play"], transcribed: ["ask", "if", "wait", "email", "sms", "stage", "followup"] };
+const stepsFor: Record<AutomationTrigger, AutomationStep["type"][]> = { lead: ["if", "say"], outcome: ["ai", "if", "wait", "email", "sms", "stage", "followup"], voicemail: ["if", "play"], transcribed: ["ai", "ask", "if", "wait", "email", "sms", "stage", "followup"], qualified: ["if", "wait", "email", "sms", "stage", "followup"] };
 const conditionOps: ConditionOp[] = ["is", "is not", "contains", "is empty", "is not empty"];
 function newStep(type: AutomationStep["type"]): AutomationStep {
   if (type === "if") return { type, field: "", op: "is", value: "" };
   if (type === "say") return { type, text: "" };
   if (type === "ask") return { type, prompt: "", field: "Call summary" };
+  if (type === "ai") return { type, system: "", assistant: "", prompt: "", field: "AI output" };
   if (type === "wait") return { type, amount: 1, unit: "days" };
   if (type === "email") return { type, to: "", subject: "", body: "" };
   if (type === "sms") return { type, text: "" };
@@ -4390,6 +4535,8 @@ function newStep(type: AutomationStep["type"]): AutomationStep {
   return { type, days: 2 };
 }
 function fieldLabel(field: string) {
+  if (field === "qualifier:__all__") return "All qualifiers met";
+  if (field.startsWith("qualifier:")) return field.slice(10);
   if (field.startsWith("detail:")) return field.slice(7);
   return variableFields.find(([key]) => key === field)?.[1] || `{{${field}}}`;
 }
@@ -4397,6 +4544,7 @@ function stepSummary(step: AutomationStep, vault: Recording[]) {
   if (step.type === "if") return step.field ? `${fieldLabel(step.field)} ${step.op}${step.op.includes("empty") ? "" : ` "${step.value}"`}` : "Pick a field";
   if (step.type === "say") return step.text.trim() || "Write the line";
   if (step.type === "ask") return step.prompt.trim() ? `${step.field}: ${step.prompt}` : "Write the question";
+  if (step.type === "ai") return step.prompt.trim() ? `Output: ${step.field}` : "Write a prompt";
   if (step.type === "wait") return `${step.amount} ${step.amount === 1 ? step.unit.replace(/s$/, "") : step.unit}`;
   if (step.type === "email") return step.subject.trim() || "Write the email";
   if (step.type === "sms") return step.text.trim() || "Write the text";
@@ -4406,11 +4554,11 @@ function stepSummary(step: AutomationStep, vault: Recording[]) {
 }
 function triggerSummary(item: Automation) {
   const where = item.campaigns?.length ? `Runs for ${item.campaigns.join(", ")}` : "Runs for every campaign";
-  if (item.trigger !== "outcome" && item.trigger !== "transcribed") return where;
+  if (!automationTriggers(item).some((trigger) => trigger === "outcome" || trigger === "transcribed")) return where;
   return `${where} · ${item.outcomes?.length ? item.outcomes.join(", ") : "any outcome"}`;
 }
 // A step isn't done until its main field is filled in.
-const stepReady = (step: AutomationStep) => (step.type === "if" ? Boolean(step.field) : step.type === "say" ? Boolean(step.text.trim()) : step.type === "ask" ? Boolean(step.prompt.trim() && step.field.trim()) : step.type === "email" ? Boolean(step.to && step.subject.trim() && step.body.trim()) : step.type === "sms" ? Boolean(step.text.trim()) : step.type === "play" ? Boolean(step.recordingId) : true);
+const stepReady = (step: AutomationStep) => (step.type === "if" ? Boolean(step.field) : step.type === "say" ? Boolean(step.text.trim()) : step.type === "ask" || step.type === "ai" ? Boolean(step.prompt.trim() && step.field.trim()) : step.type === "email" ? Boolean(step.to && step.subject.trim() && step.body.trim()) : step.type === "sms" ? Boolean(step.text.trim()) : step.type === "play" ? Boolean(step.recordingId) : true);
 
 function AutomationExport({ item }: { item: Automation }) {
   const download = (format: "open-dialer" | "n8n") => {
@@ -4479,7 +4627,7 @@ function AutomationsPage({ automations, leads, settings, vault, onRefresh, onOpe
               <article className={`automation-row${item.on ? "" : " is-off"}`} key={item.id}>
                 <button type="button" className="automation-row__open" onClick={() => setOpenId(item.id)}>
                   <span className="automation-row__icon" aria-hidden="true"><Icon size={18} /></span>
-                  <span className="automation-row__text"><b>{item.name}</b><small>{triggerInfo[item.trigger].title} · {triggerSummary(item)} · {flowSteps(item).length ? flowSteps(item).map((step) => stepInfo[step.type].title).join(" → ") : "No steps yet"}</small></span>
+                  <span className="automation-row__text"><b>{item.name}</b><small>{automationTriggers(item).map((trigger) => triggerInfo[trigger].title).join(" or ")} · {triggerSummary(item)} · {flowSteps(item).length ? flowSteps(item).map((step) => stepInfo[step.type].title).join(" → ") : "No steps yet"}</small></span>
                 </button>
                 <label className="automation-switch">
                   <input type="checkbox" role="switch" checked={item.on} onChange={() => void save(list.map((entry) => (entry.id === item.id ? { ...entry, on: !entry.on } : entry)))} />
@@ -4540,7 +4688,7 @@ function FlowCard({ id }: { id: string }) {
       {step && <Handle type="target" position={Position.Left} className="flow-handle" />}
       <div className={`flow-node flow-node--${kind}${step && !stepReady(step) ? " is-unfinished" : ""}`}>
         <span className="flow-node__icon" aria-hidden="true"><Icon size={18} /></span>
-        <span className="flow-node__text"><b>{step ? stepInfo[step.type].title : triggerInfo[flow.draft.trigger].title}</b><small>{step ? stepSummary(step, flow.vault) : triggerSummary(flow.draft)}</small></span>
+        <span className="flow-node__text"><b>{step ? stepInfo[step.type].title : automationTriggers(flow.draft).map((trigger) => triggerInfo[trigger].title).join(" or ")}</b><small>{step ? stepSummary(step, flow.vault) : triggerSummary(flow.draft)}</small></span>
       </div>
       {ports.map(([port, label], index) => {
         const top = ports.length === 1 ? "50%" : `${30 + index * 40}%`;
@@ -4563,6 +4711,7 @@ function AutomationEditor({ automation, leads: allLeads, settings: allSettings, 
   const [draft, setDraft] = useState<Automation>(() => { const { steps: _old, ...rest } = automation; return { ...rest, ...flowGraph(automation) }; });
   const nodes = draft.nodes || [];
   const edges = draft.edges || [];
+  const selectedTriggers = automationTriggers(draft);
   // The panel shows the trigger, a node's settings (its id), or the list of nodes to add after `addFrom`.
   const [panel, setPanel] = useState<string | null>(nodes.length > 1 ? null : "add");
   const [addFrom, setAddFrom] = useState<{ id: string; port: FlowEdge["port"] } | null>(nodes.length > 1 ? null : { id: "trigger", port: "out" });
@@ -4581,8 +4730,9 @@ function AutomationEditor({ automation, leads: allLeads, settings: allSettings, 
   const leads = draft.campaigns?.length ? allLeads.filter((lead) => lead.campaigns?.some((name) => draft.campaigns!.includes(name))) : allLeads;
   const scripts = (draft.campaigns?.length ? draft.campaigns : campaignNames).map((name) => allSettings[name]?.script || "").join("\n");
   const columns = [...new Set(leads.flatMap((lead) => Object.keys(lead.details || {})))].sort();
-  const asked = flowSteps(draft).flatMap((item) => (item.type === "ask" && item.field.trim() ? [[`detail:${item.field.trim()}`, `${item.field.trim()} (from Ask AI)`] as [string, string]] : []));
-  const fields: [string, string][] = [...asked, ...scriptVariables(scripts).map((name) => [name, `{{${name}}}`] as [string, string]), ...variableFields.filter(([key]) => key !== "phone"), ...columns.map((column) => [`detail:${column}`, column] as [string, string])];
+  const asked = flowSteps(draft).flatMap((item) => ((item.type === "ask" || item.type === "ai") && item.field.trim() ? [[`output:${item.field.trim()}`, `${item.field.trim()} (this run's AI output)`] as [string, string]] : []));
+  const qualifiers = [...new Set((draft.campaigns?.length ? draft.campaigns : campaignNames).flatMap((name) => allSettings[name]?.bookingCriteria || []))];
+  const fields: [string, string][] = [...(selectedTriggers.includes("qualified") ? [["qualifier:__all__", "All qualifiers met"], ...qualifiers.map((item) => [`qualifier:${item}`, `Qualifier: ${item}`])] as [string, string][] : []), ...asked, ...scriptVariables(scripts).map((name) => [name, `{{${name}}}`] as [string, string]), ...variableFields.filter(([key]) => key !== "phone"), ...columns.map((column) => [`detail:${column}`, column] as [string, string])];
   const openNode = panel && panel !== "trigger" && panel !== "add" ? nodes.find((node) => node.id === panel) : undefined;
   const step = openNode?.step || undefined;
   const connect = (edge: FlowEdge) => {
@@ -4625,7 +4775,7 @@ function AutomationEditor({ automation, leads: allLeads, settings: allSettings, 
         <button type="button" className="text-link" onClick={() => { if (window.confirm(`Delete ${draft.name}?`)) { dirty.current = false; onDelete(); } }}><Trash2 size={16} aria-hidden="true" /> Delete</button>
       </div>
       {error && <p className="form-error" role="alert">{error}</p>}
-      <p className="flow-editor-status">{draft.on ? "Active · " : "Off · "}{triggerInfo[draft.trigger].title}. {triggerSummary(draft)}. {flowSteps(draft).length ? `${flowSteps(draft).length} step${flowSteps(draft).length === 1 ? "" : "s"} added.` : "Add a step, then turn it on when you're ready."} Changes save automatically.</p>
+      <p className="flow-editor-status">{draft.on ? "Active · " : "Off · "}{selectedTriggers.map((trigger) => triggerInfo[trigger].title).join(" or ")}. {triggerSummary(draft)}. {flowSteps(draft).length ? `${flowSteps(draft).length} step${flowSteps(draft).length === 1 ? "" : "s"} added.` : "Add a step, then turn it on when you're ready."} Changes save automatically.</p>
       <FlowContext.Provider value={{ draft, vault, selected: panel, onAdd: (id, port) => { setAddFrom({ id, port }); setPanel("add"); } }}>
         <div className="flow-board">
           <ReactFlow
@@ -4657,22 +4807,27 @@ function AutomationEditor({ automation, leads: allLeads, settings: allSettings, 
       {panel !== null && (
         <aside className="flow-panel" role="dialog" aria-labelledby="flow-panel-title">
           <header>
-            <h2 id="flow-panel-title">{panel === "trigger" ? triggerInfo[draft.trigger].title : panel === "add" ? addTitle : step ? stepInfo[step.type].title : ""}</h2>
+            <h2 id="flow-panel-title">{panel === "trigger" ? "What starts this automation?" : panel === "add" ? addTitle : step ? stepInfo[step.type].title : ""}</h2>
             <button type="button" className="close-button" onClick={() => setPanel(null)} aria-label="Close"><X size={18} /></button>
           </header>
           {panel === "trigger" && (
             <>
-              <p className="campaign-settings__hint">{triggerInfo[draft.trigger].detail}.</p>
+              <p className="campaign-settings__hint">Runs each time any selected event happens. A call can trigger it more than once if multiple events occur.</p>
+              <fieldset className="flow-outcomes"><legend>Triggers</legend>{(Object.keys(triggerInfo) as AutomationTrigger[]).map((trigger) => {
+                const checked = selectedTriggers.includes(trigger);
+                const incompatible = flowSteps(draft).some((item) => !stepsFor[trigger].includes(item.type));
+                return <label key={trigger}><input type="checkbox" checked={checked} disabled={checked ? selectedTriggers.length === 1 : incompatible} onChange={(event) => { const triggers = event.target.checked ? [...selectedTriggers, trigger] : selectedTriggers.filter((item) => item !== trigger); change({ ...draft, trigger: triggers[0], triggers }); }} /> {triggerInfo[trigger].title}{!checked && incompatible ? " · Remove incompatible actions to select" : ""}</label>;
+              })}</fieldset>
               <fieldset className="flow-outcomes">
                 <legend>From which campaigns? None ticked means any.</legend>
                 {campaignNames.map((name) => (
                   <label key={name}><input type="checkbox" checked={Boolean(draft.campaigns?.includes(name))} onChange={(event) => change({ ...draft, campaigns: event.target.checked ? [...(draft.campaigns || []), name] : (draft.campaigns || []).filter((item) => item !== name) })} /> {name}</label>
                 ))}
               </fieldset>
-              {draft.trigger === "transcribed" && <p className="campaign-settings__hint">Needs Live transcription switched on in Settings → Features & costs. Runs once the call's transcript is in and you've logged the outcome.</p>}
-              {(draft.trigger === "outcome" || draft.trigger === "transcribed") && (
+              {selectedTriggers.includes("transcribed") && <p className="campaign-settings__hint">Call transcribed needs Live transcription switched on in Settings → Features & costs. It runs once the transcript is in and you've logged the outcome.</p>}
+              {selectedTriggers.some((trigger) => trigger === "outcome" || trigger === "transcribed") && (
                 <fieldset className="flow-outcomes">
-                  <legend>Which outcomes? None ticked means any.</legend>
+                  <legend>Which outcomes for call events? None ticked means any.</legend>
                   {callOutcomes.map((outcome) => (
                     <label key={outcome}><input type="checkbox" checked={Boolean(draft.outcomes?.includes(outcome))} onChange={(event) => change({ ...draft, outcomes: event.target.checked ? [...(draft.outcomes || []), outcome] : (draft.outcomes || []).filter((item) => item !== outcome) })} /> {outcome}</label>
                   ))}
@@ -4683,7 +4838,8 @@ function AutomationEditor({ automation, leads: allLeads, settings: allSettings, 
           {panel === "add" && (
             <div className="flow-options">
               {!addFrom && <p className="campaign-settings__hint">It's added on its own. Drag from another node's dot to connect it, or use the + on a node to add one already connected.</p>}
-              {stepsFor[draft.trigger].map((type) => {
+              {selectedTriggers.length > 1 && <p className="campaign-settings__hint">Showing actions available for every selected trigger.</p>}
+              {stepsFor[draft.trigger].filter((type) => selectedTriggers.every((trigger) => stepsFor[trigger].includes(type))).map((type) => {
                 const Icon = stepInfo[type].icon;
                 return (
                   <button type="button" className="flow-option" key={type} onClick={() => addNode(type)}>
@@ -4718,9 +4874,9 @@ function StepSettings({ step, fields, leads, settings, vault, campaigns = [], on
           <label>Field<select value={step.field} onChange={(event) => onChange({ ...step, field: event.target.value })}><option value="" disabled>Pick a field…</option>{fields.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
           <label>Rule<select value={step.op} onChange={(event) => onChange({ ...step, op: event.target.value as ConditionOp })}>{conditionOps.map((op) => <option key={op}>{op}</option>)}</select></label>
           {!step.op.includes("empty") && (
-            <label>Value<input value={step.value} list="flow-values" onChange={(event) => onChange({ ...step, value: event.target.value })} placeholder={values[0] || "no website"} /><datalist id="flow-values">{values.map((value) => <option key={value} value={value} />)}</datalist></label>
+            <label>Value{step.field.startsWith("qualifier:") ? <select value={step.value} onChange={(event) => onChange({ ...step, value: event.target.value })}><option value="">Choose…</option><option>Yes</option><option>No</option></select> : <><input value={step.value} list="flow-values" onChange={(event) => onChange({ ...step, value: event.target.value })} placeholder={values[0] || "no website"} /><datalist id="flow-values">{values.map((value) => <option key={value} value={value} />)}</datalist></>}</label>
           )}
-          {step.field && <small className="flow-step-settings__count">{matching} of {leads.length} lead{leads.length === 1 ? "" : "s"} match.</small>}
+          {step.field && !step.field.startsWith("qualifier:") && <small className="flow-step-settings__count">{matching} of {leads.length} lead{leads.length === 1 ? "" : "s"} match.</small>}
         </>
       )}
       {step.type === "ask" && (
@@ -4729,6 +4885,12 @@ function StepSettings({ step, fields, leads, settings, vault, campaigns = [], on
           <label>Save the answer to<input value={step.field} onChange={(event) => onChange({ ...step, field: event.target.value })} list="flow-ask-fields" placeholder="Call summary" /><datalist id="flow-ask-fields">{fields.filter(([value]) => value.startsWith("detail:")).map(([value]) => <option key={value} value={value.slice(7)} />)}</datalist><small>A lead field. Add Only continue if after this step to act on the answer. Uses your AI key (Settings → AI).</small></label>
         </>
       )}
+      {step.type === "ai" && <>
+        <label>System prompt<textarea rows={3} value={step.system} onChange={(event) => onChange({ ...step, system: event.target.value })} placeholder="Describe the AI's role and instructions" /><small>Optional instructions for the AI.</small></label>
+        <label>Assistant message<textarea rows={2} value={step.assistant} onChange={(event) => onChange({ ...step, assistant: event.target.value })} placeholder="Optional example of an assistant response" /><small>Sent as a prior assistant message.</small></label>
+        <label>User prompt<textarea rows={4} value={step.prompt} onChange={(event) => onChange({ ...step, prompt: event.target.value })} placeholder={'Summarize this call: {{transcript}}'} /><small>Use {"{{first_name}}"}, {"{{company}}"}, {"{{outcome}}"}, {"{{call_time}}"} (UTC), and {"{{transcript}}"} when available. Prompts are sent to your configured AI provider.</small></label>
+        <label>Save output to lead field<input value={step.field} onChange={(event) => onChange({ ...step, field: event.target.value })} placeholder="AI output" /><small>Use {`{{output:${step.field || "AI output"}}}`} in later prompts, emails, or texts; If nodes can select it too. The lead field also keeps the latest result.</small></label>
+      </>}
       {step.type === "wait" && (
         <div className="flow-wait">
           <label>For<input type="number" min={1} max={365} value={step.amount} onChange={(event) => onChange({ ...step, amount: Math.max(1, Math.min(365, Number(event.target.value) || 1)) })} /></label>
@@ -4740,7 +4902,7 @@ function StepSettings({ step, fields, leads, settings, vault, campaigns = [], on
         <>
           <label>Send to<select value={step.to} onChange={(event) => onChange({ ...step, to: event.target.value })}><option value="" disabled>The lead's email field…</option>{fields.filter(([value]) => value.startsWith("detail:")).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select><small>Leads without an email there are skipped.</small></label>
           <label>Subject<input value={step.subject} onChange={(event) => onChange({ ...step, subject: event.target.value })} placeholder="Following up, {{first_name}}" /></label>
-          <label>Email<textarea rows={6} value={step.body} onChange={(event) => onChange({ ...step, body: event.target.value })} placeholder={"Hi {{first_name}},\n\nThanks for taking my call today…"} /><small>Use {"{{variables}}"} like in the script. Sent from the sender in Settings → Email; free plan: {prices.resend.free.toLowerCase()}.</small></label>
+          <label>Email<textarea rows={6} value={step.body} onChange={(event) => onChange({ ...step, body: event.target.value })} placeholder={"Hi {{first_name}},\n\n{{output:AI output}}"} /><small>Use {"{{call_time}}"} (UTC), {"{{outcome}}"}, {"{{transcript}}"}, lead fields, or {"{{output:AI output}}"} from an earlier AI node. Missing call context or AI output stops this branch. Sent from Settings → Email; free plan: {prices.resend.free.toLowerCase()}.</small></label>
         </>
       )}
       {step.type === "sms" && (
@@ -4789,15 +4951,32 @@ function weatherWords(code: number) {
   if (code <= 86) return "Snow showers";
   return "Thunderstorms";
 }
-// Where most of these leads are: their most common state, and its most common city when the leads have one.
-function leadsPlace(leads: Lead[]) {
-  const top = (values: string[]) => [...values.reduce((map, value) => map.set(value, (map.get(value) || 0) + 1), new Map<string, number>())].sort((left, right) => right[1] - left[1])[0]?.[0];
-  const located = leads.filter((lead) => !lead.dnc).map((lead) => ({ state: leadState(lead), city: Object.entries(lead.details || {}).find(([key]) => /^(city|town|city\/town)$/i.test(key.trim()))?.[1]?.trim() || "" })).filter((place) => place.state);
-  const code = top(located.map((place) => place.state![0]));
-  if (!code) return null;
-  const state = stateZones.find(([key]) => key === code)!;
-  const city = top(located.filter((place) => place.state![0] === code && place.city).map((place) => place.city));
-  return { label: city ? `${city}, ${code}` : state[1], search: city || state[1], state: state[1] };
+// The three states with the most callable leads, using each state's most common known city.
+function leadsPlaces(leads: Lead[]) {
+  const places = new Map<string, { state: [string, string, string]; count: number; cities: Map<string, { name: string; count: number; zones: Set<string> }>; zones: Set<string> }>();
+  for (const lead of leads) {
+    const state = leadState(lead);
+    if (lead.dnc || !state) continue;
+    const city = Object.entries(lead.details || {}).find(([key]) => /^(city|town|city\/town)$/i.test(key.trim()))?.[1]?.trim() || "";
+    const place = places.get(state[0]) || { state, count: 0, cities: new Map(), zones: new Set<string>() };
+    place.count += 1;
+    if (isTimeZone(lead.timezone)) place.zones.add(lead.timezone);
+    if (city) {
+      const key = city.toLowerCase();
+      const entry = place.cities.get(key) || { name: city, count: 0, zones: new Set<string>() };
+      entry.count += 1;
+      if (isTimeZone(lead.timezone)) entry.zones.add(lead.timezone);
+      place.cities.set(key, entry);
+    }
+    places.set(state[0], place);
+  }
+  return [...places.values()].sort((a, b) => b.count - a.count || a.state[1].localeCompare(b.state[1])).slice(0, 3).map((place) => {
+    const city = [...place.cities.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))[0];
+    const splitZones = ["AK", "FL", "ID", "IN", "KS", "KY", "MI", "NE", "ND", "OR", "SD", "TN", "TX"];
+    const zones = city ? city.zones : place.zones;
+    if (!zones.size && !splitZones.includes(place.state[0])) zones.add(place.state[2]);
+    return { key: `${city?.name.toLowerCase() || ""}|${place.state[0]}`, label: city ? `${city.name}, ${place.state[0]}` : place.state[1], search: city?.name || "", state: place.state[1], zones };
+  });
 }
 const weatherIcons = import.meta.glob<string>("/node_modules/@meteocons/svg/flat/{clear-day,clear-night,partly-cloudy-day,partly-cloudy-night,cloudy,fog,drizzle,rain,snow,thunderstorms}.svg", { eager: true, query: "?url", import: "default" });
 const stillWeatherIcons = import.meta.glob<string>("/node_modules/@meteocons/svg-static/flat/{clear-day,clear-night,partly-cloudy-day,partly-cloudy-night,cloudy,fog,drizzle,rain,snow,thunderstorms}.svg", { eager: true, query: "?url", import: "default" });
@@ -4813,46 +4992,59 @@ function weatherIcon(code: number, day: boolean) {
   if (code <= 86) return "snow";
   return "thunderstorms";
 }
-type CurrentWeather = { temperature: number; code: number; day: boolean };
-const weatherCache = new Map<string, Promise<CurrentWeather | null>>();
+type CurrentWeather = { temperature: number; code: number; day: boolean; timezone?: string };
+const weatherCache = new Map<string, { until: number; result: Promise<CurrentWeather | null> }>();
 function fetchWeather(place: { search: string; state: string }) {
   const key = `${place.search}|${place.state}`;
-  if (!weatherCache.has(key))
-    weatherCache.set(key, (async () => {
+  const cached = weatherCache.get(key);
+  if (cached && cached.until > Date.now()) return cached.result;
+  const result = (async () => {
+      if (!place.search) return null;
       const found = await fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(place.search)}&count=10&countryCode=US`).then((response) => response.json());
-      const results: { latitude: number; longitude: number; name: string; admin1?: string }[] = found.results || [];
-      const spot = results.find((result) => result.admin1 === place.state || result.name === place.state) || results[0];
+      const results: { latitude: number; longitude: number; name: string; admin1?: string; timezone?: string }[] = found.results || [];
+      const spot = results.find((result) => result.admin1 === place.state && result.name.toLowerCase() === place.search.toLowerCase());
       if (!spot) return null;
       const weather = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${spot.latitude}&longitude=${spot.longitude}&current=temperature_2m,weather_code,is_day&temperature_unit=fahrenheit`).then((response) => response.json());
       const current = weather.current;
-      return typeof current?.temperature_2m === "number" && typeof current?.weather_code === "number" ? { temperature: Math.round(current.temperature_2m), code: current.weather_code, day: current.is_day !== 0 } : null;
-    })().catch(() => null));
-  return weatherCache.get(key)!;
+      return typeof current?.temperature_2m === "number" && typeof current?.weather_code === "number" ? { temperature: Math.round(current.temperature_2m), code: current.weather_code, day: current.is_day !== 0, timezone: spot.timezone } : null;
+    })().catch(() => null);
+  weatherCache.set(key, { until: Date.now() + 10 * 60_000, result });
+  void result.then((weather) => { if (!weather && weatherCache.get(key)?.result === result) weatherCache.delete(key); });
+  return result;
 }
-function WeatherCard({ leads }: { leads: Lead[] }) {
-  const place = leadsPlace(leads);
-  const key = place ? `${place.search}|${place.state}` : "";
+function WeatherLocation({ place, now }: { place: ReturnType<typeof leadsPlaces>[number]; now: Date }) {
   const [result, setResult] = useState<{ key: string; weather: CurrentWeather | null } | null>(null);
   useEffect(() => {
     let live = true;
-    if (place) void fetchWeather(place).then((weather) => { if (live) setResult({ key, weather }); });
+    void fetchWeather(place).then((weather) => { if (live) setResult({ key: place.key, weather }); });
     return () => { live = false; };
-  }, [key]);
-  if (!place) return null;
-  const loading = result?.key !== key;
-  const weather = loading ? null : result.weather;
+  }, [place.key]);
+  const loading = result?.key !== place.key;
+  const weather = loading ? null : result?.weather;
   const icon = weather ? weatherIcon(weather.code, weather.day) : null;
+  const zone = place.zones.size === 1 ? [...place.zones][0] : place.zones.size === 0 && isTimeZone(weather?.timezone) ? weather!.timezone : undefined;
   return (
-    <section className="analytics-card home-weather" aria-busy={loading}>
-      <div className="home-weather__heading"><h2>Weather in {place.label}</h2><span>Right now</span></div>
-      {loading ? <div className="home-weather__current" role="status"><span className="sr-only">Loading weather</span><div aria-hidden="true"><span className="skeleton home-weather__skeleton-temperature" /><span className="skeleton home-weather__skeleton-condition" /></div><span className="skeleton home-weather__skeleton-icon" aria-hidden="true" /></div> : weather && icon ? <div className="home-weather__current">
-        <div><p className="home-weather__temperature">{weather.temperature}<span>°F</span></p><p className="home-weather__condition">{weatherWords(weather.code)}</p></div>
-        <picture aria-hidden="true">
+    <li className="home-weather__place" aria-busy={loading}>
+      <div className="home-weather__location"><b>{place.label}</b><span>{zone ? zoneClock(zone, now)?.label : place.zones.size > 1 ? "Multiple time zones" : "Time unavailable"}</span></div>
+      {loading ? <div className="home-weather__reading" role="status"><span className="sr-only">Loading weather for {place.label}</span><span className="skeleton home-weather__skeleton-temperature" aria-hidden="true" /><span className="skeleton home-weather__skeleton-icon" aria-hidden="true" /></div> : weather && icon ? <div className="home-weather__reading">
+        <span className="home-weather__condition">{weatherWords(weather.code)}</span><b className="home-weather__temperature">{weather.temperature}°</b><picture aria-hidden="true">
           <source media="(prefers-reduced-motion: reduce)" srcSet={stillWeatherIcons[`/node_modules/@meteocons/svg-static/flat/${icon}.svg`]} />
-          <img src={weatherIcons[`/node_modules/@meteocons/svg/flat/${icon}.svg`]} alt="" width="112" height="112" />
+          <img src={weatherIcons[`/node_modules/@meteocons/svg/flat/${icon}.svg`]} alt="" width="44" height="44" />
         </picture>
-      </div> : <p className="home-weather__hint">Weather is unavailable right now.</p>}
-      <p className="home-weather__hint">Where most of your leads are</p>
+      </div> : <span className="home-weather__hint">Weather unavailable</span>}
+    </li>
+  );
+}
+function WeatherCard({ leads }: { leads: Lead[] }) {
+  const places = leadsPlaces(leads);
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => { const timer = window.setInterval(() => setNow(new Date()), 30_000); return () => window.clearInterval(timer); }, []);
+  if (!places.length) return null;
+  return (
+    <section className="analytics-card home-weather">
+      <div className="home-weather__heading"><h2>Lead weather &amp; time</h2><span>Right now</span></div>
+      <p className="home-weather__hint">Where most of your leads are · °F</p>
+      <ul className="home-weather__places">{places.map((place) => <WeatherLocation key={place.key} place={place} now={now} />)}</ul>
     </section>
   );
 }
@@ -5229,21 +5421,53 @@ function CallOutcome({ lead, callId, automations, settings, bookingUrl, onBook, 
   const needsDate = outcome === "Callback" || outcome === "Meeting booked";
   const submit = async (event: FormEvent<HTMLFormElement>) => { event.preventDefault(); setBusy(true); setError(null); const form = new FormData(event.currentTarget); try { await api("/api/calls/record", { method: "POST", body: JSON.stringify({ leadId: lead.id, callId: linkToCall ? callId : undefined, outcome: form.get("outcome"), note: form.get("note"), followUpAt: form.get("followUpAt") }) }); await onSaved(String(form.get("outcome"))); } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not save this call outcome."); } finally { setBusy(false); } };
   return (
-    <div className="modal-backdrop">
-      <form className="lead-form" onSubmit={submit} role="dialog" aria-modal="true" aria-labelledby="outcome-title">
+    <div className="modal-backdrop call-outcome-backdrop">
+      <form className="lead-form call-outcome-dialog" onSubmit={submit} role="dialog" aria-modal="true" aria-labelledby="outcome-title">
         <button type="button" className="close-button" onClick={onClose} aria-label="Close"><X /></button>
-        <h2 id="outcome-title">Log call outcome</h2>
-        <p>Record the result for {leadLabel(lead)}. This updates the lead and call history, then moves you to the next lead.</p>
-        {callId && <label><span><input type="checkbox" checked={linkToCall} onChange={(event) => setLinkToCall(event.target.checked)} /> Link this result to your last call to this lead</span></label>}
-        {error && <p className="form-error" role="alert">{error}</p>}
-        <label>Outcome<select name="outcome" value={outcome} onChange={(event) => pickOutcome(event.target.value)} required><option value="" disabled>Choose what happened…</option><option>Interested</option><option>Meeting booked</option><option>Callback</option><option>Maybe later</option><option>No answer</option><option>Busy</option><option>Voicemail</option><option>Not interested</option><option>Wrong number</option><option>Do not call</option></select></label>
-        {outcome === "Meeting booked" && (bookingUrl
-          ? <button type="button" className="quiet-button outcome-book" onClick={onBook}><CalendarPlus size={16} aria-hidden="true" /> Open your booking page</button>
-          : <p className="outcome-hint">Add your Calendly or Cal.com link in Settings to book from here.</p>)}
-        <label>{outcome === "Meeting booked" ? "Meeting date and time" : outcome === "Callback" ? "Call back on" : outcome === "Voicemail" ? "Follow up on" : "Follow-up date and time"}{needsDate && <small>Required</small>}<input name="followUpAt" type="datetime-local" required={needsDate} value={followUpAt} onChange={(event) => setFollowUpAt(event.target.value)} /></label>
-        <label>Notes<textarea name="note" placeholder="What happened on this call?" /></label>
-        <button className="primary-button" disabled={busy}>{busy ? "Saving…" : "Save outcome"}</button>
+        <div className="call-outcome-dialog__intro">
+          <h2 id="outcome-title">Log call outcome</h2>
+          <p>Record the result for {leadLabel(lead)}. This updates the lead and call history, then moves you to the next lead.</p>
+        </div>
+        {callId && <label className="call-outcome-dialog__link"><input type="checkbox" checked={linkToCall} onChange={(event) => setLinkToCall(event.target.checked)} /><span>Link this result to your last call to this lead</span></label>}
+        <div className="call-outcome-dialog__fields">
+          {error && <p className="form-error" role="alert">{error}</p>}
+          <label>Outcome<select name="outcome" value={outcome} onChange={(event) => pickOutcome(event.target.value)} required><option value="" disabled>Choose what happened…</option><option>Interested</option><option>Meeting booked</option><option>Callback</option><option>Maybe later</option><option>No answer</option><option>Busy</option><option>Voicemail</option><option>Not interested</option><option>Wrong number</option><option>Do not call</option></select></label>
+          {outcome === "Meeting booked" && (bookingUrl || bookingCriteriaFor(lead, settings).length
+            ? <button type="button" className="quiet-button outcome-book" onClick={onBook}><CalendarPlus size={16} aria-hidden="true" /> Open your booking page</button>
+            : <p className="outcome-hint">Add your Calendly or Cal.com link in Settings to book from here.</p>)}
+          <label>{outcome === "Meeting booked" ? "Meeting date and time" : outcome === "Callback" ? "Call back on" : outcome === "Voicemail" ? "Follow up on" : "Follow-up date and time"}{needsDate && <small>Required</small>}<input name="followUpAt" type="datetime-local" required={needsDate} value={followUpAt} onChange={(event) => setFollowUpAt(event.target.value)} /></label>
+          <label>Notes<textarea name="note" placeholder="What happened on this call?" /></label>
+        </div>
+        <div className="call-outcome-dialog__actions"><button className="primary-button" disabled={busy}>{busy ? "Saving…" : "Save outcome"}</button></div>
       </form>
+    </div>
+  );
+}
+
+function BookingChecklist({ lead, campaign, criteria, onBook, onClose }: { lead: Lead; campaign: string; criteria: string[]; onBook: () => void; onClose: () => void }) {
+  const [answers, setAnswers] = useState<Record<string, boolean>>({});
+  const [saved, setSaved] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const complete = criteria.every((item) => typeof answers[item] === "boolean");
+  const save = async () => {
+    setBusy(true); setError("");
+    try { await api("/api/qualifiers", { method: "POST", body: JSON.stringify({ leadId: lead.id, campaign, answers }) }); setSaved(true); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : "Couldn't save qualifiers."); }
+    finally { setBusy(false); }
+  };
+  useEffect(() => { const close = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); }; window.addEventListener("keydown", close); return () => window.removeEventListener("keydown", close); }, [onClose]);
+  return (
+    <div className="modal-backdrop booking-checklist-backdrop" onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+      <section className="lead-form booking-checklist" role="dialog" aria-modal="true" aria-labelledby="booking-checklist-title">
+        <button type="button" className="close-button" onClick={onClose} aria-label="Close"><X /></button>
+        <h2 id="booking-checklist-title">Ready to book?</h2>
+        <p>Answer the qualifiers for {leadLabel(lead)}. Saving answers starts any matching automations.</p>
+        <div className="booking-checklist__items">{criteria.map((item) => <fieldset key={item} disabled={saved || busy}><legend>{item}</legend>{[true, false].map((value) => <label key={String(value)}><input type="radio" name={item} checked={answers[item] === value} onChange={() => setAnswers((current) => ({ ...current, [item]: value }))} /> {value ? "Yes" : "No"}</label>)}</fieldset>)}</div>
+        {error && <p className="form-error" role="alert">{error}</p>}
+        {saved && <p role="status">Answers saved{criteria.every((item) => answers[item]) ? "." : ". This lead did not meet every qualifier."}</p>}
+        <div className="task-dialog__actions"><button type="button" className="quiet-button" onClick={onClose}>{saved ? "Close" : "Cancel"}</button>{!saved ? <button type="button" className="primary-button" disabled={!complete || busy} onClick={() => void save()}>{busy ? "Saving…" : "Save answers"}</button> : <button type="button" className="primary-button" disabled={!criteria.every((item) => answers[item])} onClick={onBook}>Open booking page</button>}</div>
+      </section>
     </div>
   );
 }
@@ -5308,6 +5532,7 @@ function setupSteps(state: State): SetupStep[] {
   return [
     { done: Boolean(state.connection), title: "Connect your Twilio account", body: "Paste your Account SID and Auth Token here and press Validate. Both are on your Twilio Console home page; the link above the fields opens it. They're checked and stored encrypted.", target: "settings", action: "Open Settings", screen: "settings", spot: "twilio" },
     { done: Boolean(state.connection?.selectedNumber), title: "Pick the number leads will see", body: "Once Twilio is connected, your numbers are listed here. Choose the one leads see as caller ID and save it. Need a number? The link here opens your Twilio numbers.", target: "settings", action: "Open Settings", screen: "settings", spot: "number,twilio" },
+    { done: featuresOf(state).incomingCalls, title: "Turn on incoming calls", body: "Optional: open Incoming calls in Settings, then review the Twilio routing and start listening from Calls. Your server and browser need to stay online.", target: "settings", action: "Open Settings", optional: true, screen: "settings", spot: "settings-incoming" },
     { done: Boolean(state.connection), title: "Choose how you take calls", body: "\"In this app\" plays calls through your browser: use a headset and allow the microphone. You can switch to Zoiper or your phone here instead.", target: "settings", action: "Open Settings", screen: "settings", spot: "answer-on,twilio" },
     // Optional: whether Twilio can reach the app depends on the address it was opened at (localhost never counts),
     // so as a required step it flickered and could never tick off for good.
@@ -5347,6 +5572,7 @@ function Roadmap() {
 
 // The checklist (Settings → Setup): what's done, plus the guided tour, from the start or from any step.
 function SetupChecklist({ state, onTour }: { state: State; onTour: (step: number) => void }) {
+  const [local, setLocal] = useState(() => { try { return localStorage.getItem("open-dialer-local-setup") === "yes"; } catch { return false; } });
   const steps = setupSteps(state);
   const required = steps.filter((step) => !step.optional);
   const done = required.filter((step) => step.done).length;
@@ -5355,6 +5581,8 @@ function SetupChecklist({ state, onTour }: { state: State; onTour: (step: number
       <span className="panel-kicker">Getting started</span>
       <h2>Setup</h2>
       <p>{done === required.length ? "Everything you need is set up. Take the tour any time for a refresher." : `${done} of ${required.length} done. Each step ticks itself off once it's finished.`}</p>
+      <label className="setup-local"><input type="checkbox" checked={local} onChange={(event) => { setLocal(event.target.checked); try { localStorage.setItem("open-dialer-local-setup", event.target.checked ? "yes" : "no"); } catch { /* private mode */ } }} /> I'm running this locally</label>
+      {local && <p className="setup-local__note">When your computer or tunnel is off, Open Dialer cannot receive calls or record missed calls. A separately hosted Twilio Function can keep sending Discord alerts and can be configured to forward calls or take voicemail. That fallback is not set up by Open Dialer yet. Discord alerts do not carry live call audio.</p>}
       <div className="dash-progress setup-guide__progress"><span><i style={{ width: `${Math.round((done / required.length) * 100)}%` }} /></span></div>
       <button type="button" className="primary-button setup-guide__tour" onClick={() => onTour(Math.max(0, steps.findIndex((step) => !step.done)))}><Play size={16} aria-hidden="true" /> {done === required.length ? "Take the tour" : "Continue with the tour"}</button>
       <ol className="setup-steps">
@@ -5465,12 +5693,16 @@ function Settings({
   lightMode,
   onTheme,
   onOpenLead,
+  incomingActive,
+  onOpenCalls,
 }: {
   initialPage?: SettingsPage;
   onTour: (step: number) => void;
   lightMode: boolean;
   onTheme: (light: boolean) => void;
   onOpenLead: (id: string) => void;
+  incomingActive: boolean;
+  onOpenCalls: () => void;
   fullState: State;
   fields?: string[];
   campaignSettings: Record<string, CampaignSettings>;
@@ -5578,7 +5810,7 @@ function Settings({
     general: [
       { title: "Getting started", items: [{ id: "setup", label: "Setup", icon: BadgeCheck }, { id: "roadmap", label: "Roadmap", icon: Workflow }] },
       { title: "Costs", items: [{ id: "costs", label: "Features & costs", icon: ChartColumn }] },
-      { title: "Calling", items: [{ id: "numbers", label: "Phone numbers", icon: Phone }, { id: "booking", label: "Booking link", icon: CalendarPlus }] },
+      { title: "Calling", items: [{ id: "numbers", label: "Phone numbers", icon: Phone }, { id: "incoming", label: "Incoming calls", icon: Phone }, { id: "booking", label: "Booking link", icon: CalendarPlus }] },
       { title: "Integrations", items: [{ id: "ai", label: "AI", icon: Sparkles }, { id: "email", label: "Email", icon: Mail }] },
       { title: "Workspace", items: [{ id: "team", label: "Team", icon: Users }, { id: "fields", label: "Custom fields", icon: SlidersHorizontal }, { id: "logs", label: "Logs", icon: ClipboardList }, ...(me.admin ? [{ id: "companies" as const, label: "Companies", icon: Building2 }] : [])] },
     ],
@@ -5608,7 +5840,7 @@ function Settings({
           ))}
         </aside>
         <div className="settings-content">
-        {page === "setup" ? <SetupChecklist state={fullState} onTour={onTour} /> : page === "roadmap" ? <Roadmap /> : page === "appearance" ? (
+        {page === "setup" ? <SetupChecklist state={fullState} onTour={onTour} /> : page === "incoming" ? <IncomingSettings state={fullState} onRefresh={onRefresh} onNotice={onNotice} incomingActive={incomingActive} onOpenCalls={onOpenCalls} /> : page === "roadmap" ? <Roadmap /> : page === "appearance" ? (
           <section className="settings-panel">
             <span className="panel-kicker">Account</span>
             <h2>Appearance</h2>
@@ -5836,9 +6068,27 @@ function ScriptVariablesList({ settings, leads }: { settings: Record<string, Cam
 // The company's own AI key, used to clean script variables. Saving checks the key with one tiny request.
 const aiModels: Record<string, string> = { groq: "openai/gpt-oss-20b", openrouter: "google/gemma-4-26b-a4b-it:free" };
 // ---- Settings → Features & costs ----
-type Features = { transcription: boolean; captions: boolean; saveTranscripts: boolean; ai: boolean; email: boolean; sms: boolean };
-const featureDefaults: Features = { transcription: false, captions: true, saveTranscripts: true, ai: true, email: true, sms: true };
+type Features = { transcription: boolean; captions: boolean; saveTranscripts: boolean; ai: boolean; email: boolean; sms: boolean; incomingCalls: boolean };
+const featureDefaults: Features = { transcription: false, captions: true, saveTranscripts: true, ai: true, email: true, sms: true, incomingCalls: false };
 const featuresOf = (state: State) => ({ ...featureDefaults, ...(state.settings?.features || {}) });
+function IncomingSettings({ state, onRefresh, onNotice, incomingActive, onOpenCalls }: { state: State; onRefresh: () => Promise<unknown>; onNotice: (message: string) => void; incomingActive: boolean; onOpenCalls: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const enabled = featuresOf(state).incomingCalls;
+  const change = async (next: boolean) => {
+    setBusy(true);
+    try {
+      await api("/api/settings/features", { method: "PATCH", body: JSON.stringify({ incomingCalls: next }) });
+      await onRefresh();
+      onNotice(next ? "Incoming calls are enabled. Review your routing, then start listening in Calls." : "Incoming calls are off.");
+    } catch (error) { onNotice(error instanceof Error ? error.message : "Could not update incoming calls."); }
+    finally { setBusy(false); }
+  };
+  return <section className="settings-panel"><span className="panel-kicker">Calling</span><h2>Incoming calls</h2><p>Receive calls in this browser and see incoming and missed calls in Calls. This is off until you turn it on.</p>
+    <div className="incoming-preference"><div><b>Allow incoming calls</b><p>Your Open Dialer server and its public connection must stay online. Keep this browser open and listening to answer.</p></div><FeatureSwitch label="Allow incoming calls" checked={enabled} disabled={busy || incomingActive} onChange={(next) => void change(next)} /></div>
+    {enabled && <><IncomingSetup /><button type="button" className="primary-button" onClick={onOpenCalls}>Go to Calls</button></>}
+    <div className="incoming-preference"><div><b>Unibox · Coming soon</b><p>Receiving Google email and Twilio messages in Unibox is not connected yet.</p></div></div>
+  </section>;
+}
 // Twilio bills each call leg by the started minute.
 const billedMinutes = (seconds = 0) => (seconds > 0 ? Math.ceil(seconds / 60) : 0);
 
