@@ -2029,9 +2029,12 @@ html[data-theme="light"] .mic-widget { background: #2a2a28; }
 /* Message composer: Gmail's compose window, docked bottom-right with no backdrop. Plain lines instead of boxed fields,
    a rounded formatting bar above the Send row. */
 .composer { --composer-tint: color-mix(in srgb, var(--color-accent) 7%, var(--color-surface)); position: fixed; right: 24px; bottom: 0; z-index: 80; display: flex; flex-direction: column; width: min(600px, calc(100vw - 32px)); height: min(600px, calc(100vh - 80px)); overflow: visible; border-radius: 12px 12px 0 0; background: var(--color-surface); color: var(--color-text); box-shadow: 0 8px 10px 1px rgb(0 0 0 / 14%), 0 3px 14px 2px rgb(0 0 0 / 12%), 0 5px 5px -3px rgb(0 0 0 / 20%); animation: composer-in 0.18s ease-out; }
-body:has(.in-call-bar) .composer { bottom: 96px; border-radius: 12px; }
+.composer.is-above-call { bottom: calc(var(--call-bar-space) + 12px); border-radius: 12px; }
 .composer--min { height: auto; width: min(320px, calc(100vw - 32px)); }
-.composer--max { right: 50%; bottom: 50%; width: min(1080px, calc(100vw - 96px)); height: min(820px, calc(100vh - 96px)); border-radius: 12px; transform: translate(50%, 50%); animation: none; box-shadow: 0 0 0 100vmax rgb(0 0 0 / 40%), 0 24px 60px rgb(0 0 0 / 30%); }
+/* Full view (the default): centred, up to 880 x 680, anchored near the bottom; on a call it stops just above the in-call bar, which stays on top of the dimmed page. */
+.composer--max { top: auto; right: auto; bottom: 24px; left: 50%; width: min(880px, calc(100vw - 96px)); height: min(680px, calc(100vh - 48px - var(--call-bar-space, 0px))); border-radius: 12px; transform: translateX(-50%); animation: none; box-shadow: 0 0 0 100vmax rgb(0 0 0 / 40%), 0 24px 60px rgb(0 0 0 / 30%); }
+.composer--max.is-above-call { bottom: calc(var(--call-bar-space) + 12px); }
+body:has(.composer--max) .in-call-bar { z-index: 85; }
 .composer__bar { display: flex; flex: none; align-items: center; gap: var(--space-2); height: 40px; padding: 0 var(--space-2) 0 var(--space-4); border-radius: 12px 12px 0 0; background: var(--composer-tint); }
 .composer--min .composer__bar { cursor: pointer; }
 .composer__bar b { overflow: hidden; font-size: 14px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
@@ -2086,7 +2089,7 @@ body:has(.in-call-bar) .composer { bottom: 96px; border-radius: 12px; }
 .composer__discard { margin-left: auto; }
 @keyframes composer-in { from { transform: translateY(16px); opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .composer { animation: none; } }
-@media (max-width: 640px) { .composer, .composer--max { right: 0; bottom: 0; left: 0; width: 100%; height: min(100vh, 100dvh); border-radius: 0; transform: none; box-shadow: none; } body:has(.in-call-bar) .composer { bottom: 0; } .composer__bar { border-radius: 0; } }
+@media (max-width: 640px) { .composer, .composer--max { right: 0; bottom: 0; left: 0; width: 100%; height: min(100vh, 100dvh); border-radius: 0; transform: none; box-shadow: none; } .composer.is-above-call { bottom: var(--call-bar-space); } .composer__bar { border-radius: 0; } }
 
 /* Settings → Email: the Gmail setup walkthrough. */
 .gmail-guide { display: block; margin-top: var(--space-3); padding: var(--space-3) var(--space-4); border: 1px solid var(--color-border); border-radius: var(--radius-surface); background: var(--color-surface-raised); color: var(--color-text); font-size: var(--font-size-meta); line-height: 1.55; }

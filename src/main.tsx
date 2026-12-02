@@ -1835,7 +1835,18 @@ function LeadMessageComposer({ lead, channel, campaign, gmail, sender, onClose, 
   const [recipientsOpen, setRecipientsOpen] = useState(channel === "sms" || !to);
   const [text, setText] = useState("");
   const [active, setActive] = useState<string[]>([]);
-  const [view, setView] = useState<"normal" | "min" | "max">("normal");
+  const [view, setView] = useState<"normal" | "min" | "max">("max");
+  // During a call the composer sits just above the in-call bar (whose height changes as it wraps), never over it.
+  const [barSpace, setBarSpace] = useState(0);
+  useEffect(() => {
+    const measure = () => { const bar = document.querySelector(".in-call-bar"); setBarSpace(bar ? Math.max(0, window.innerHeight - bar.getBoundingClientRect().top) : 0); };
+    measure();
+    const bar = document.querySelector(".in-call-bar");
+    const observer = new ResizeObserver(measure);
+    if (bar) observer.observe(bar);
+    window.addEventListener("resize", measure);
+    return () => { observer.disconnect(); window.removeEventListener("resize", measure); };
+  }, []);
   const [toolbar, setToolbar] = useState(true);
   const [menu, setMenu] = useState<"font" | "size" | "color" | "align" | null>(null);
   const [busy, setBusy] = useState(false);
@@ -1867,7 +1878,7 @@ function LeadMessageComposer({ lead, channel, campaign, gmail, sender, onClose, 
   const keep = (event: ReactMouseEvent) => event.preventDefault(); // toolbar clicks keep the text selection
   const tool = (label: string, Icon: typeof Bold, onClick: () => void, on = false) => <button type="button" className={`composer__icon${on ? " is-on" : ""}`} aria-label={label} title={label} aria-pressed={on || undefined} onMouseDown={keep} onClick={onClick}><Icon size={17} /></button>;
   const dropdown = (name: NonNullable<typeof menu>, label: string, face: ReactNode) => <button type="button" className={`composer__drop${menu === name ? " is-on" : ""}`} aria-label={label} title={label} aria-expanded={menu === name} onMouseDown={keep} onClick={() => setMenu(menu === name ? null : name)}>{face}<ChevronDown size={13} aria-hidden="true" /></button>;
-  return <form className={`composer composer--${view}`} role="dialog" aria-labelledby="composer-title" onSubmit={(event) => void submit(event)} onKeyDown={sendKey}>
+  return <form className={`composer composer--${view}${barSpace ? " is-above-call" : ""}`} style={{ "--call-bar-space": `${barSpace}px` } as CSSProperties} role="dialog" aria-labelledby="composer-title" onSubmit={(event) => void submit(event)} onKeyDown={sendKey}>
     <header className="composer__bar" onClick={() => view === "min" && setView("normal")}>
       <b id="composer-title">{email ? "New Message" : "New Text"}</b>
       {campaign && <span className="campaign-tag" title="Unibox tags this conversation with the campaign">{campaign}</span>}
