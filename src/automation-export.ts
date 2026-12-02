@@ -1,4 +1,4 @@
-export type AutomationTrigger = "lead" | "outcome" | "voicemail" | "transcribed" | "qualified";
+export type AutomationTrigger = "lead" | "outcome" | "voicemail" | "transcribed" | "qualified" | "sms_received";
 export type ConditionOp = "is" | "is not" | "contains" | "is empty" | "is not empty";
 export type AutomationStep =
   | { type: "if"; field: string; op: ConditionOp; value: string }
@@ -6,7 +6,7 @@ export type AutomationStep =
   | { type: "ask"; prompt: string; field: string }
   | { type: "ai"; system: string; assistant: string; prompt: string; field: string }
   | { type: "wait"; amount: number; unit: "minutes" | "hours" | "days" }
-  | { type: "email"; to: string; subject: string; body: string }
+  | { type: "email"; to: string; from?: string; subject: string; body: string }
   | { type: "sms"; text: string }
   | { type: "play"; recordingId: string }
   | { type: "stage"; stage: string }

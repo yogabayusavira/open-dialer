@@ -7,3 +7,4 @@ data/
 !.env.example
 .impeccable/review/
 installer/Output/
+local-start.log

@@ -1,4 +1,4 @@
-import { createContext, FormEvent, Fragment, ReactNode, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, CSSProperties, FormEvent, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, Fragment, ReactNode, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Background, Controls, Handle, Position, ReactFlow, useEdgesState, useNodesState } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { createRoot } from "react-dom/client";
@@ -70,6 +70,26 @@ import {
   Kanban,
   ChartLine,
   Headset,
+  Bold,
+  Italic,
+  Underline,
+  List as ListBullets,
+  ListOrdered,
+  Link as LinkIcon,
+  RemoveFormatting,
+  Minus,
+  Undo2,
+  Redo2,
+  Type as TextSize,
+  Baseline,
+  AlignLeft,
+  AlignCenter,
+  AlignRight,
+  IndentDecrease,
+  IndentIncrease,
+  CaseSensitive,
+  Maximize2,
+  Minimize2,
 } from "lucide-react";
 import { Call, Device } from "@twilio/voice-sdk";
 import { hoursStatus, nowIn, parseHours } from "./hours";
@@ -79,6 +99,7 @@ import { money, prices } from "./prices";
 import { about } from "./about";
 import { roadmap } from "./roadmap";
 import { checkCondition, describeCondition, isOtherwise, parseCondition } from "./conditions";
+import { ChannelIcon, messageChannel } from "./channel-icon";
 import "./styles.css";
 import "./design-system.css";
 
@@ -165,10 +186,13 @@ type State = {
   activity: { id: string; at: string; action: string; detail: string; leadId?: string }[];
   connection: Connection | null;
   calls: CallRecord[];
+  messages?: { sid: string; from: string; leadId: string; body: string; at: string; mediaCount: number; direction?: "outgoing"; channel?: "email"; campaign?: string; provider?: string; threadId?: string; sender?: string; subject?: string }[];
   dncNumbers: string[];
   callbackReachable?: boolean;
   settings?: { bookingUrl?: string; fields?: string[]; features?: Partial<Features> };
-  email?: { from?: string; hint?: string; saved?: boolean; envFallback?: boolean };
+  email?: { from?: string; effectiveFrom?: string; hint?: string; saved?: boolean; envFallback?: boolean };
+  gmail?: { address: string; from: string; aliases: { email: string; default: boolean }[] } | null;
+  gmailConfigured?: boolean;
   ai?: { provider?: string; model?: string; hint?: string; ready: boolean };
   voicemails?: Recording[];
   me: Member;
@@ -182,10 +206,18 @@ type Member = { id: string; name: string; role: "owner" | "caller"; email?: stri
 type LinkResult = { emailed?: boolean; link?: string; emailError?: string };
 type NumberOption = { sid: string; number: string; label: string };
 type Session = { authenticated: boolean; firstRun?: boolean };
-type Screen = "home" | "queue" | "scripts" | "automations" | "voicemails" | "campaigns" | "calls" | "leads" | "followups" | "activity" | "pipeline" | "analytics" | "settings";
+type Screen = "home" | "queue" | "scripts" | "automations" | "voicemails" | "campaigns" | "calls" | "leads" | "followups" | "activity" | "pipeline" | "analytics" | "settings" | "unibox";
+type Appearance = "dark" | "light" | "cubes";
+// Every look, in the order the sidebar switch and Settings → Appearance show them.
+const themes = [
+  { value: "light", label: "Light", icon: Sun, shot: "/appearance-light.webp", note: "White and grey pages on a faint grid, a dark sidebar and an amber accent." },
+  { value: "dark", label: "Dark", icon: Moon, shot: "/appearance-dark.webp", note: "Dark surfaces with a purple accent. Easy on the eyes through long calling sessions." },
+  { value: "cubes", label: "PlayStation", icon: Grid3x3, shot: "/appearance-cubes.webp", note: "Light pages over white cubes, blue accents and a cube-lit sidebar." },
+] as const;
 type CallingRegion = { campaign: string; kind: "state" | "zone"; value: string };
 type SettingsArea = "general" | "account";
 type SettingsPage =
+  | "audio"
   | "incoming"
   | "numbers"
   | "team"
@@ -214,10 +246,11 @@ class ApiError extends Error {
 
 // The sidebar, in groups. Top: your day across everything. "campaign": the pages the campaign picker filters, with
 // the picker as the group's header. Advanced: automations and voicemails, which work across campaigns. The menu scrolls on
-// its own so your profile, pinned at the bottom, is never pushed off; Settings, Logs and the theme live in Settings.
+// its own so your profile, pinned at the bottom, is never pushed off; Settings and Logs live in Settings; the theme switch sits above your profile.
 const nav = [
   { id: "home", key: "home", label: "Dashboard", icon: House, group: "" },
   { id: "tasks", key: "followups", label: "Tasks", icon: ListChecks, group: "" },
+  { id: "unibox", key: "unibox", label: "Unibox", icon: Inbox, group: "" },
   // Campaigns sits right above the picker: you create campaigns here, and they're what the picker lists.
   { id: "campaigns", key: "campaigns", label: "Campaigns", icon: Megaphone, group: "" },
   { id: "dashboard", key: "queue", label: "Dialer", icon: Headset, group: "campaign" },
@@ -239,7 +272,10 @@ async function api<T>(path: string, options?: RequestInit): Promise<T> {
       ...(options?.headers || {}),
     },
   });
-  const body = await response.json().catch(() => ({}));
+  if (response.status !== 204 && !response.headers.get("content-type")?.includes("application/json")) {
+    throw new Error("Open Dialer returned an unexpected response. Restart the app after updating and try again.");
+  }
+  const body = response.status === 204 ? {} : await response.json();
   if (!response.ok) {
     const message = body.error || "Something went wrong.";
     console.error(`[Open Dialer] ${options?.method || "GET"} ${path} failed (${response.status}): ${message}`);
@@ -260,18 +296,31 @@ async function getPhone(accountSid: string, workspace: string, forceRefresh = fa
     phoneDevice.destroy();
     phoneDevice = null;
   }
-  if (phoneDevice && !forceRefresh && Date.now() - phoneTokenAt < 50 * 60_000) return phoneDevice;
-  const { token } = await api<{ token: string }>("/api/twilio/token", { method: "POST" });
-  if (phoneDevice) phoneDevice.updateToken(token);
-  else {
-    phoneDevice = new Device(token, { codecPreferences: [Call.Codec.Opus, Call.Codec.PCMU], closeProtection: "A call is in progress. Leave this page anyway?" });
-    phoneDevice.on("error", (error) => console.error("[Open Dialer] phone error", error));
-    // The microphone picked in the call bar last time; if it's unplugged, the browser default is used.
-    try { const mic = localStorage.getItem("open-dialer-mic"); if (mic) void phoneDevice.audio?.setInputDevice(mic).catch(() => {}); } catch { /* private mode */ }
+  if (!phoneDevice || forceRefresh || Date.now() - phoneTokenAt >= 50 * 60_000) {
+    const { token } = await api<{ token: string }>("/api/twilio/token", { method: "POST" });
+    if (phoneDevice) phoneDevice.updateToken(token);
+    else {
+      phoneDevice = new Device(token, { codecPreferences: [Call.Codec.Opus, Call.Codec.PCMU], closeProtection: "A call is in progress. Leave this page anyway?" });
+      phoneDevice.on("error", (error) => console.error("[Open Dialer] phone error", error));
+      let speaker: string | null = null;
+      try { speaker = localStorage.getItem("open-dialer-speaker"); } catch { /* private mode */ }
+      if (speaker) await phoneDevice.audio?.speakerDevices.set(speaker).catch(() => {});
+    }
+    phoneTokenAt = Date.now();
+    phoneAccount = accountSid;
+    phoneWorkspace = workspace;
   }
-  phoneTokenAt = Date.now();
-  phoneAccount = accountSid;
-  phoneWorkspace = workspace;
+  let mic: string | null = null;
+  try { mic = localStorage.getItem("open-dialer-mic"); } catch { /* private mode */ }
+  if (mic) {
+    try {
+      if (!phoneDevice.audio) throw new Error("Audio controls unavailable");
+      if (mic === "default") await phoneDevice.audio.unsetInputDevice();
+      else await phoneDevice.audio.setInputDevice(mic);
+    } catch {
+      throw new Error("Could not use your selected microphone. Reconnect it or choose another in Settings → Audio.");
+    }
+  }
   return phoneDevice;
 }
 
@@ -455,9 +504,10 @@ function AutoDialBar({ next, onPause, onSkip, onCallNow, onStop }: { next: { lea
   );
 }
 
-function InCallBar({ active, onMute, onHangUp, onBook, voicemail, onDropVoicemail }: { active: ActiveCall; onMute: () => void; onHangUp: () => void; onBook: () => void; voicemail: string | null; onDropVoicemail: () => Promise<void> }) {
+function InCallBar({ active, onMute, onHangUp, onBook, onMessage, voicemail, onDropVoicemail }: { active: ActiveCall; onMute: () => void; onHangUp: () => void; onBook: () => void; onMessage: (channel: "sms" | "email") => void; voicemail: string | null; onDropVoicemail: () => Promise<void> }) {
   const [dropping, setDropping] = useState(false);
   const [audioOpen, setAudioOpen] = useState(false);
+  const [micError, setMicError] = useState("");
   // How loud your microphone is right now (0 to 1), and how long it has been silent, to catch a wrong or dead mic.
   const [micLevel, setMicLevel] = useState(0);
   const [silentFor, setSilentFor] = useState(0);
@@ -479,10 +529,14 @@ function InCallBar({ active, onMute, onHangUp, onBook, voicemail, onDropVoicemai
     audio?.on("deviceChange", list);
     return () => { call.removeListener("volume", onVolume); audio?.removeListener("deviceChange", list); };
   }, [active.call]);
-  const pickMic = (deviceId: string) => {
-    setMicId(deviceId);
-    try { localStorage.setItem("open-dialer-mic", deviceId); } catch { /* private mode */ }
-    void phoneDevice?.audio?.setInputDevice(deviceId).catch(() => {});
+  const pickMic = async (deviceId: string) => {
+    setMicError("");
+    try {
+      if (!phoneDevice?.audio) throw new Error("Audio controls unavailable");
+      await phoneDevice.audio.setInputDevice(deviceId);
+      setMicId(deviceId);
+      try { localStorage.setItem("open-dialer-mic", deviceId); } catch { /* private mode */ }
+    } catch { setMicError("Couldn’t switch. Your previous microphone is still selected. Check the device and try again."); }
   };
   const [, setTick] = useState(0);
   const [keypadOpen, setKeypadOpen] = useState(false);
@@ -537,16 +591,24 @@ function InCallBar({ active, onMute, onHangUp, onBook, voicemail, onDropVoicemai
         <button type="button" className="quiet-button" onClick={onBook}>
           <CalendarPlus size={16} /> Book
         </button>
+        <button type="button" className="quiet-button" onClick={() => onMessage("sms")}><MessageSquare size={16} /> Text</button>
+        <button type="button" className="quiet-button" onClick={() => onMessage("email")}><Mail size={16} /> Email</button>
         {voicemail && <button type="button" className="quiet-button" disabled={!live || dropping} title={`At the beep: plays "${voicemail}" into their voicemail, hangs up and logs a voicemail`} onClick={() => { setDropping(true); void onDropVoicemail().finally(() => setDropping(false)); }}><MessageSquare size={16} /> {dropping ? "Dropping…" : "Voicemail"}</button>}
         <div className="in-call-bar__audio">
           <button type="button" className="quiet-button icon-button" onClick={() => setAudioOpen((open) => !open)} aria-expanded={audioOpen} aria-label="Microphone" title="Microphone"><Volume2 size={16} /></button>
           {audioOpen && (
             <div className="in-call-bar__popover" role="dialog" aria-label="Microphone">
-              <label className="in-call-bar__mic">Microphone
-                <select value={micId} onChange={(event) => pickMic(event.target.value)}>
-                  {mics.map((device) => <option key={device.deviceId} value={device.deviceId}>{device.label || "Microphone"}</option>)}
-                </select>
-              </label>
+              <div className="in-call-bar__mic-row">
+                <label className="in-call-bar__mic">Microphone
+                  <select value={micId} onChange={(event) => void pickMic(event.target.value)}>
+                    {mics.map((device) => <option key={device.deviceId} value={device.deviceId}>{device.label || "Microphone"}</option>)}
+                  </select>
+                </label>
+                {micError && <span className="in-call-bar__mic-warning">
+                  <button type="button" aria-label="Microphone warning" aria-describedby="mic-switch-error"><CircleAlert size={18} aria-hidden="true" /></button>
+                  <span id="mic-switch-error" role="tooltip">{micError}</span>
+                </span>}
+              </div>
             </div>
           )}
         </div>
@@ -711,6 +773,13 @@ function exportLeads(leads: Lead[], fileName: string) {
 }
 
 // Sign in. Accounts are invite-only; "Forgot password" emails a reset link.
+// Unibox header tags: the campaign the conversation was sent from (else the lead's campaigns), then the lead's stage.
+function uniboxTags(thread: { items: NonNullable<State["messages"]>; lead?: Lead | null }) {
+  const sent = [...thread.items].reverse().find((message) => message.campaign)?.campaign;
+  const campaigns = sent ? [sent] : thread.lead?.campaigns || [];
+  return [...campaigns.map((label) => ({ label, status: false })), ...(thread.lead?.status ? [{ label: thread.lead.status, status: true }] : [])];
+}
+
 // Notion-style face for a lead, the same DiceBear "notionists" style as account avatars. Seeded with the lead's
 // random id, so nothing about the lead is sent and each lead keeps the same face.
 function LeadFace({ id }: { id: string }) {
@@ -838,7 +907,7 @@ function Welcome({ token, onDone }: { token: string; onDone: () => void }) {
 // The current screen (and the open lead on the dashboard) lives in the address, e.g. #dashboard/lead_123,
 // so reload, back/forward and bookmarks keep it.
 // #dashboard stays the Dialer so old links keep working; the Dashboard page is #home.
-const screenHashes: Record<Screen, string> = { home: "home", queue: "dashboard", scripts: "scripts", automations: "automations", voicemails: "voicemails", campaigns: "campaigns", leads: "leads", calls: "calls", followups: "tasks", activity: "activity", pipeline: "pipeline", analytics: "analytics", settings: "settings" };
+const screenHashes: Record<Screen, string> = { home: "home", queue: "dashboard", scripts: "scripts", automations: "automations", voicemails: "voicemails", campaigns: "campaigns", leads: "leads", calls: "calls", followups: "tasks", activity: "activity", pipeline: "pipeline", analytics: "analytics", settings: "settings", unibox: "unibox" };
 // The logo is the owner's artwork; which color version shows is set in CSS by theme.
 function Brand() {
   return (
@@ -858,7 +927,9 @@ function screenFromHash(): Screen {
 
 function App() {
   const [screen, setScreen] = useState<Screen>(screenFromHash);
-  const [selectedId, setSelectedId] = useState<string | null>(() => hashParts().lead);
+  const [localSetup, setLocalSetup] = useState(() => { try { return localStorage.getItem("open-dialer-local-setup") === "yes"; } catch { return false; } });
+  const changeLocalSetup = (local: boolean) => { setLocalSetup(local); try { localStorage.setItem("open-dialer-local-setup", local ? "yes" : "no"); } catch { /* private mode */ } };
+  const [selectedId, setSelectedId] = useState<string | null>(() => hashParts().page === "dashboard" ? hashParts().lead : null);
   useEffect(() => {
     const hash = `#${screenHashes[screen]}${screen === "queue" && selectedId ? `/${encodeURIComponent(selectedId)}` : ""}`;
     if (window.location.hash === hash) return;
@@ -899,13 +970,13 @@ function App() {
   const lastStartedCall = useRef<{ leadId: string; callId: string; startedAt: number; campaign: string } | null>(null);
   const [editLead, setEditLead] = useState<Lead | null>(null);
   // Settings opens on this page when set (the Dashboard's Setup button opens Setup); the key remounts it there.
-  const [settingsPage, setSettingsPage] = useState<{ page: SettingsPage; key: number } | null>(null);
+  const [settingsPage, setSettingsPage] = useState<{ page: SettingsPage; key: number } | null>(() => hashParts().page === "settings" && hashParts().lead === "email" ? { page: "email", key: Date.now() } : null);
   const openSetup = () => { setSettingsPage({ page: "setup", key: Date.now() }); setScreen("settings"); };
   const [tourAt, setTourAt] = useState<number | null>(null);
   const [needsLogin, setNeedsLogin] = useState(false);
   const [welcomeToken, setWelcomeToken] = useState(() => (hashParts().page === "welcome" ? hashParts().lead : null));
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [lightMode, setLightMode] = useState(() => localStorage.getItem("open-dialer-theme") === "light");
+  const [appearance, setAppearance] = useState<Appearance>(() => { const saved = localStorage.getItem("open-dialer-theme"); return saved === "dark" || saved === "cubes" ? saved : "light"; });
 
   const refresh = async () => {
     try {
@@ -951,9 +1022,10 @@ function App() {
       );
   }, []);
   useEffect(() => {
-    document.documentElement.dataset.theme = lightMode ? "light" : "dark";
-    localStorage.setItem("open-dialer-theme", lightMode ? "light" : "dark");
-  }, [lightMode]);
+    document.documentElement.dataset.theme = appearance === "dark" ? "dark" : "light";
+    document.documentElement.dataset.appearance = appearance;
+    localStorage.setItem("open-dialer-theme", appearance);
+  }, [appearance]);
   // Success toasts close themselves; error toasts stay until dismissed.
   useEffect(() => {
     if (!notice || recentErrors.has(notice)) return;
@@ -983,12 +1055,14 @@ function App() {
   }).format(new Date());
 
   const [activeCall, setActiveCall] = useState<ActiveCall | null>(null);
+  const [messageDraft, setMessageDraft] = useState<{ lead: Lead; channel: "sms" | "email"; campaign: string } | null>(null);
   const [incoming, setIncoming] = useState<IncomingCall | null>(null);
   const [listening, setListening] = useState<"off" | "connecting" | "ready" | "error">("off");
   const incomingRef = useRef<IncomingCall | null>(null);
   const activeCallRef = useRef<ActiveCall | null>(null);
   const stopIncoming = useRef<(() => void) | null>(null);
   const incomingGeneration = useRef(0);
+  const autoListenKey = useRef("");
   incomingRef.current = incoming;
   activeCallRef.current = activeCall;
   // Auto-dial: after a missed call or a saved outcome, count down and call the next lead in the queue.
@@ -1032,6 +1106,14 @@ function App() {
   };
   useEffect(() => { setListening("off"); return () => { incomingGeneration.current += 1; stopIncoming.current?.(); }; }, [state?.workspace.id, state?.me.id]);
   useEffect(() => {
+    if (state && !featuresOf(state).incomingCalls) autoListenKey.current = "";
+    if (!state?.connection?.selectedNumber || !featuresOf(state).incomingCalls || state.me.role !== "owner") return;
+    const key = `${state.workspace.id}:${state.me.id}:${state.connection.accountSid}`;
+    if (autoListenKey.current === key) return;
+    autoListenKey.current = key;
+    void startIncoming();
+  }, [state?.connection?.selectedNumber, state?.connection?.accountSid, state?.workspace.id, state?.me.id, state?.settings?.features?.incomingCalls]);
+  useEffect(() => {
     if (state && !featuresOf(state).incomingCalls && !incoming && !activeCall && listening !== "off") {
       incomingGeneration.current += 1;
       stopIncoming.current?.();
@@ -1039,7 +1121,7 @@ function App() {
     }
   }, [state?.settings?.features?.incomingCalls, incoming, activeCall, listening]);
   useEffect(() => {
-    if (listening !== "ready" && screen !== "calls") return;
+    if (listening !== "ready" && screen !== "calls" && screen !== "unibox") return;
     const timer = window.setInterval(() => void refresh(), 15000);
     return () => window.clearInterval(timer);
   }, [listening, screen]);
@@ -1315,6 +1397,8 @@ function App() {
   const campaigns = allCampaigns(state.leads, state.campaignSettings || {});
   // One campaign for the whole app, picked anywhere. The first campaign is the default; "All campaigns" only when chosen.
   const singleCampaign = campaigns.includes(campaign) ? campaign : campaigns[0] || "";
+  // A text or email is tagged with the campaign being called (the Dialer's), or the lead's only campaign.
+  const messageCampaign = (lead: Lead) => (lead.campaigns || []).includes(singleCampaign) ? singleCampaign : lead.campaigns?.length === 1 ? lead.campaigns[0] : "";
   const startBooking = async (lead: Lead) => {
     try {
       const fresh = await refresh();
@@ -1369,18 +1453,17 @@ function App() {
                 <span>{label}</span>
                 {id === "tasks" && followUps.length + (state.tasks || []).filter((task) => !task.doneAt).length > 0 && <b>{followUps.length + (state.tasks || []).filter((task) => !task.doneAt).length}</b>}
               </button>
-              {/* Unibox: SMS and email replies in one place. Not built yet, so it can't be opened. */}
-              {id === "tasks" && (
-                <button className="nav-item nav-item--soon" type="button" disabled aria-disabled="true" title="Coming soon">
-                  <Inbox size={18} />
-                  <span>Unibox</span>
-                  <small className="nav-soon">Soon</small>
-                </button>
-              )}
             </Fragment>
           ))}
         </nav>
         <div className="sidebar-footer">
+          {(() => {
+            // One button: shows the current theme and steps to the next one.
+            const at = themes.findIndex((theme) => theme.value === appearance);
+            const { icon: Icon, label } = themes[at];
+            const next = themes[(at + 1) % themes.length];
+            return <button type="button" className="sidebar-theme" title={`Theme: ${label}. Switch to ${next.label}`} aria-label={`Theme: ${label}. Switch to ${next.label}`} onClick={() => setAppearance(next.value)}><Icon size={16} aria-hidden="true" /> {label}</button>;
+          })()}
           <button className={`account-summary${screen === "settings" ? " is-active" : ""}`} type="button" title="Settings" aria-label={`${state.me.name}, ${state.workspace.name}: open Settings`} onClick={() => { setSettingsPage(null); setScreen("settings"); }}>
             {/* Notion-style face, the same DiceBear "notionists" avatar Guramo uses; seeded with the random user id, nothing personal. */}
             <span className="account-summary__avatar"><img src={`https://api.dicebear.com/7.x/notionists/svg?seed=${encodeURIComponent(state.me.id)}`} alt="" /></span>
@@ -1392,7 +1475,7 @@ function App() {
           </button>
           <a className="sidebar-credit" href={about.sourceUrl} target="_blank" rel="noreferrer" aria-label={`Powered by ${about.name} · by ${about.author} (opens GitHub)`}>
             Powered by {about.name}
-            <span className="sidebar-credit__tooltip" aria-hidden="true">Powered by {about.name} · by {about.author}</span>
+            <span className="sidebar-credit__tooltip" aria-hidden="true">Powered by {about.name} {__APP_VERSION__} · by {about.author}</span>
           </a>
         </div>
       </aside>
@@ -1421,6 +1504,7 @@ function App() {
         {activeCall && (
           <InCallBar
             active={activeCall}
+            onMessage={(channel) => setMessageDraft({ lead: activeCall.lead, channel, campaign: messageCampaign(activeCall.lead) })}
             onMute={() => {
               if (!activeCall.call) return;
               activeCall.call.mute(!activeCall.muted);
@@ -1508,7 +1592,7 @@ function App() {
             onNotice={setNotice}
             onAddLead={() => setShowLeadForm(true)}
             onGuide={openSetup}
-            setup={(() => { const required = setupSteps(state).filter((step) => !step.optional); return { done: required.filter((step) => step.done).length, total: required.length }; })()}
+            setup={(() => { const required = setupSteps(state, localSetup).filter((step) => !step.optional); return { done: required.filter((step) => step.done).length, total: required.length }; })()}
             onAddTask={(lead) => setTaskDialog({ leadId: lead.id })}
             onOpenPdf={setPdfFor}
             onEditScript={(name) => editCampaign(name)}
@@ -1607,6 +1691,7 @@ function App() {
           />
         )}
         {screen === "analytics" && <Analytics calls={scoped.calls} team={state.team} isOwner={state.me.role === "owner"} onOpenCalls={() => setScreen("calls")} />}
+        {screen === "unibox" && <Unibox messages={state.messages || []} leads={state.leads} onRefresh={refresh} onCompose={(lead, channel) => setMessageDraft({ lead, channel, campaign: messageCampaign(lead) })} onOpenLead={(id) => { setSelectedId(id); setScreen("queue"); }} onSetup={() => { setSettingsPage({ page: "incoming", key: Date.now() }); setScreen("settings"); }} />}
         {screen === "home" && (
           <Home
             state={state}
@@ -1636,8 +1721,10 @@ function App() {
             key={settingsPage?.key}
             initialPage={settingsPage?.page}
             onTour={setTourAt}
-            lightMode={lightMode}
-            onTheme={setLightMode}
+            localSetup={localSetup}
+            onLocalSetup={changeLocalSetup}
+            appearance={appearance}
+            onTheme={setAppearance}
             onOpenLead={(id) => { setSelectedId(id); setScreen("queue"); }}
             fullState={state}
             me={state.me}
@@ -1720,20 +1807,232 @@ function App() {
         setOutcomeLead(null);
         advanceFrom(await refresh(), outcomeLead, `${outcome} saved for ${leadLabel(outcomeLead)}.`);
       }} />}
+      {messageDraft && <LeadMessageComposer key={`${messageDraft.lead.id}:${messageDraft.channel}`} lead={messageDraft.lead} channel={messageDraft.channel} campaign={messageDraft.campaign} gmail={state.gmail} sender={state.email?.effectiveFrom || ""} onClose={() => setMessageDraft(null)} onSent={() => { setMessageDraft(null); setNotice(messageDraft.channel === "sms" ? "Text submitted to Twilio." : "Email submitted."); void refresh(); }} />}
       {bookingCheck && <BookingChecklist lead={bookingCheck.lead} campaign={bookingCheck.campaign} criteria={bookingCheck.criteria} onClose={() => setBookingCheck(null)} onBook={() => { const url = state.settings?.bookingUrl; if (!url) return showError("Add your Calendly or Cal.com link first: Settings → General → Booking link."); setBookingCheck(null); void openBooking(url, bookingCheck.lead.name).catch((error) => showError(error instanceof Error ? error.message : "Couldn't open the booking page.")); }} />}
       {editLead && <LeadForm lead={editLead} campaigns={campaigns} fields={state.settings?.fields} onClose={() => setEditLead(null)} onSaved={async () => { setEditLead(null); await refresh(); setNotice("Lead updated."); }} onDeleted={async () => { const name = leadLabel(editLead); setEditLead(null); if (selectedId === editLead.id) setSelectedId(null); await refresh(); setNotice(`${name} deleted.`); }} />}
-      {tourAt !== null && <SetupTour steps={setupSteps(state)} start={tourAt} onScreen={setScreen} onClose={() => setTourAt(null)} />}
+      {tourAt !== null && <SetupTour steps={setupSteps(state, localSetup)} start={tourAt} onScreen={setScreen} onClose={() => setTourAt(null)} />}
     </main>
   );
 }
 
-function IncomingSetup() {
-  const [setup, setSetup] = useState<{ number: string; voiceUrl: string } | null>(null);
+// Gmail-style compose window, docked bottom-right with no backdrop so the call stays usable. Email gets Gmail's
+// formatting bar (undo/redo, font, size, bold/italic/underline, colour, align, lists, indent); texts stay plain with a
+// character count. Ctrl/Cmd+Enter sends. Formatting goes out as HTML, cleaned by the server.
+const composerFonts = [["Sans Serif", "Arial, sans-serif"], ["Serif", "Georgia, serif"], ["Fixed width", "Courier New, monospace"]] as const;
+const composerSizes = [["Small", "2"], ["Normal", "3"], ["Large", "5"], ["Huge", "7"]] as const;
+const composerColors = ["#000000", "#5f6368", "#d93025", "#e37400", "#188038", "#1a73e8", "#8430ce", "#ffffff"];
+const composerAligns = [["justifyLeft", "Align left", AlignLeft], ["justifyCenter", "Center", AlignCenter], ["justifyRight", "Align right", AlignRight]] as const;
+const composerToggles = ["bold", "italic", "underline", "insertOrderedList", "insertUnorderedList"];
+function LeadMessageComposer({ lead, channel, campaign, gmail, sender, onClose, onSent }: { lead: Lead; channel: "sms" | "email"; campaign: string; gmail?: State["gmail"]; sender: string; onClose: () => void; onSent: () => void }) {
+  const emailKey = Object.keys(lead.details || {}).find((key) => ["email", "emailaddress"].includes(key.toLowerCase().replace(/[^a-z0-9]/g, "")));
+  const [to, setTo] = useState(channel === "sms" ? lead.phone : emailKey ? lead.details?.[emailKey] || "" : "");
+  const [subject, setSubject] = useState("");
+  const [from, setFrom] = useState(gmail?.from || "");
+  const [cc, setCc] = useState("");
+  const [bcc, setBcc] = useState("");
+  const [showCc, setShowCc] = useState(false);
+  const [showBcc, setShowBcc] = useState(false);
+  const [recipientsOpen, setRecipientsOpen] = useState(channel === "sms" || !to);
+  const [text, setText] = useState("");
+  const [active, setActive] = useState<string[]>([]);
+  const [view, setView] = useState<"normal" | "min" | "max">("max");
+  // During a call the composer sits just above the in-call bar (whose height changes as it wraps), never over it.
+  const [barSpace, setBarSpace] = useState(0);
+  useEffect(() => {
+    const measure = () => { const bar = document.querySelector(".in-call-bar"); setBarSpace(bar ? Math.max(0, window.innerHeight - bar.getBoundingClientRect().top) : 0); };
+    measure();
+    const bar = document.querySelector(".in-call-bar");
+    const observer = new ResizeObserver(measure);
+    if (bar) observer.observe(bar);
+    window.addEventListener("resize", measure);
+    return () => { observer.disconnect(); window.removeEventListener("resize", measure); };
+  }, []);
+  const [toolbar, setToolbar] = useState(true);
+  const [menu, setMenu] = useState<"font" | "size" | "color" | "align" | null>(null);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  return <details className="incoming-setup" onToggle={(event) => { if (!event.currentTarget.open) return; setError(""); void api<{ number: string; voiceUrl: string }>("/api/twilio/incoming-setup").then(setSetup).catch((cause) => setError(cause instanceof Error ? cause.message : "Could not load the setup.")); }}>
-    <summary>Set up incoming calls</summary>
-    <div><p>Changing “A call comes in” replaces your number’s existing voice routing. Review any existing Function and plan your offline fallback before changing it. Open Dialer does not change Twilio settings automatically.</p>
-      {error ? <p className="form-error" role="alert">{error}</p> : setup ? <><label>Voice webhook for {setup.number}<input readOnly value={setup.voiceUrl} onFocus={(event) => event.currentTarget.select()} /></label><p>If your tunnel address changes, update the webhook in Twilio. This setup does not change the number’s existing routing automatically.</p><a href="https://console.twilio.com/us1/develop/phone-numbers/manage/incoming" target="_blank" rel="noreferrer">Open Twilio numbers <ExternalLink size={13} aria-hidden="true" /></a></> : <p>Loading setup…</p>}
+  const editor = useRef<HTMLDivElement>(null);
+  const email = channel === "email";
+  // Light up the toolbar buttons for the formatting under the cursor, like Gmail.
+  useEffect(() => {
+    if (!email) return;
+    const check = () => { if (editor.current?.contains(document.getSelection()?.anchorNode || null)) setActive(composerToggles.filter((command) => document.queryCommandState(command))); };
+    document.addEventListener("selectionchange", check);
+    return () => document.removeEventListener("selectionchange", check);
+  }, [email]);
+  const format = (command: string, value?: string) => { editor.current?.focus(); document.execCommand(command, false, value); setText(editor.current?.innerText || ""); setMenu(null); };
+  const addLink = () => {
+    const url = window.prompt("Link address (https://...)", "https://");
+    if (url && /^(https?:\/\/|mailto:)\S+$/i.test(url.trim())) format("createLink", url.trim());
+  };
+  const submit = async (event?: FormEvent) => {
+    event?.preventDefault();
+    if (busy) return;
+    const body = (email ? editor.current?.innerText || "" : text).trim();
+    if (!body) { setError("Write a message first."); return; }
+    setBusy(true); setError("");
+    try { await api("/api/lead-message", { method: "POST", body: JSON.stringify({ leadId: lead.id, channel, campaign, to, cc, bcc, from, subject, text: body, ...(email ? { html: editor.current?.innerHTML || "" } : {}) }) }); onSent(); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : "Could not send the message."); setBusy(false); }
+  };
+  const sendKey = (event: ReactKeyboardEvent) => { if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) { event.preventDefault(); void submit(); } if (event.key === "Escape" && menu) setMenu(null); };
+  const keep = (event: ReactMouseEvent) => event.preventDefault(); // toolbar clicks keep the text selection
+  const tool = (label: string, Icon: typeof Bold, onClick: () => void, on = false) => <button type="button" className={`composer__icon${on ? " is-on" : ""}`} aria-label={label} title={label} aria-pressed={on || undefined} onMouseDown={keep} onClick={onClick}><Icon size={17} /></button>;
+  const dropdown = (name: NonNullable<typeof menu>, label: string, face: ReactNode) => <button type="button" className={`composer__drop${menu === name ? " is-on" : ""}`} aria-label={label} title={label} aria-expanded={menu === name} onMouseDown={keep} onClick={() => setMenu(menu === name ? null : name)}>{face}<ChevronDown size={13} aria-hidden="true" /></button>;
+  return <form className={`composer composer--${view}${barSpace ? " is-above-call" : ""}`} style={{ "--call-bar-space": `${barSpace}px` } as CSSProperties} role="dialog" aria-labelledby="composer-title" onSubmit={(event) => void submit(event)} onKeyDown={sendKey}>
+    <header className="composer__bar" onClick={() => view === "min" && setView("normal")}>
+      <b id="composer-title">{email ? "New Message" : "New Text"}</b>
+      {campaign && <span className="campaign-tag" title="Unibox tags this conversation with the campaign">{campaign}</span>}
+      <span className="composer__bar-actions">
+        <button type="button" className="composer__icon" aria-label={view === "min" ? "Expand" : "Minimize"} title={view === "min" ? "Expand" : "Minimize"} onClick={(event) => { event.stopPropagation(); setView(view === "min" ? "normal" : "min"); }}><Minus size={16} /></button>
+        <button type="button" className="composer__icon" aria-label={view === "max" ? "Exit full screen" : "Full screen"} title={view === "max" ? "Exit full screen" : "Full screen"} onClick={(event) => { event.stopPropagation(); setView(view === "max" ? "normal" : "max"); }}>{view === "max" ? <Minimize2 size={15} /> : <Maximize2 size={15} />}</button>
+        <button type="button" className="composer__icon" aria-label="Close" title="Close" disabled={busy} onClick={(event) => { event.stopPropagation(); onClose(); }}><X size={17} /></button>
+      </span>
+    </header>
+    {view !== "min" && <>
+      {/* Like Gmail: one "Recipients" line until you click it, then From (aliases) and To with Cc / Bcc. */}
+      {email && !recipientsOpen
+        ? <button type="button" className="composer__line composer__recipients" onClick={() => setRecipientsOpen(true)}>{to ? <span className="composer__recipients-value">{[to, cc, bcc].filter(Boolean).join(", ")}</span> : <span className="composer__placeholder">Recipients</span>}</button>
+        : <>
+          {/* From: Gmail's send-as aliases to pick from. Without Gmail the picker stays visible but locked, with a note why. */}
+          {email && (gmail
+            ? <label className="composer__line composer__from"><span>From</span><select value={from} onChange={(event) => setFrom(event.target.value)}>{gmail.aliases.map((alias) => <option key={alias.email} value={alias.email}>{alias.email}</option>)}</select></label>
+            : <label className="composer__line composer__from" title="Choosing a send-as address needs Gmail: connect it in Settings → Email"><span>From</span><select disabled value=""><option value="">{sender || "Set up a sender in Settings → Email"}</option></select><small className="composer__from-note">Aliases need Gmail · Settings → Email</small></label>)}
+          <label className="composer__line"><span>To</span><input type={email ? "text" : "tel"} value={to} onChange={(event) => setTo(event.target.value)} required autoFocus placeholder={email ? "" : "+1 555 010 0000"} />
+            {email && <span className="composer__ccbcc">{!showCc && <button type="button" onClick={() => setShowCc(true)}>Cc</button>}{!showBcc && <button type="button" onClick={() => setShowBcc(true)}>Bcc</button>}</span>}</label>
+          {email && showCc && <label className="composer__line"><span>Cc</span><input value={cc} onChange={(event) => setCc(event.target.value)} autoFocus /></label>}
+          {email && showBcc && <label className="composer__line"><span>Bcc</span><input value={bcc} onChange={(event) => setBcc(event.target.value)} autoFocus /></label>}
+        </>}
+      {email && <label className="composer__line"><span className="sr-only">Subject</span><input value={subject} onChange={(event) => setSubject(event.target.value)} maxLength={200} required placeholder="Subject" autoFocus={Boolean(to)} /></label>}
+      {email
+        ? <div ref={editor} className="composer__body composer__editor" contentEditable={!busy} role="textbox" aria-multiline="true" aria-label="Message" data-empty={!text.trim() || undefined} onInput={() => setText(editor.current?.innerText || "")} onFocus={() => setMenu(null)} suppressContentEditableWarning />
+        : <textarea className="composer__body" value={text} onChange={(event) => setText(event.target.value)} maxLength={1600} required aria-label="Message" placeholder="Write your text" autoFocus={Boolean(to)} />}
+      {error && <p className="form-error composer__error" role="alert">{error}</p>}
+      {email && toolbar && <div className="composer__format" role="toolbar" aria-label="Formatting">
+        {tool("Undo (Ctrl+Z)", Undo2, () => format("undo"))}
+        {tool("Redo (Ctrl+Y)", Redo2, () => format("redo"))}
+        <i className="composer__sep" />
+        <span className="composer__menu-wrap">{dropdown("font", "Font", <span className="composer__font-name">Sans Serif</span>)}
+          {menu === "font" && <span className="composer__menu" role="menu">{composerFonts.map(([label, face]) => <button key={face} type="button" role="menuitem" style={{ fontFamily: face }} onMouseDown={keep} onClick={() => format("fontName", face)}>{label}</button>)}</span>}</span>
+        <i className="composer__sep" />
+        <span className="composer__menu-wrap">{dropdown("size", "Size", <TextSize size={17} />)}
+          {menu === "size" && <span className="composer__menu" role="menu">{composerSizes.map(([label, size]) => <button key={size} type="button" role="menuitem" className={`composer__size composer__size--${size}`} onMouseDown={keep} onClick={() => format("fontSize", size)}>{label}</button>)}</span>}</span>
+        <i className="composer__sep" />
+        {tool("Bold (Ctrl+B)", Bold, () => format("bold"), active.includes("bold"))}
+        {tool("Italic (Ctrl+I)", Italic, () => format("italic"), active.includes("italic"))}
+        {tool("Underline (Ctrl+U)", Underline, () => format("underline"), active.includes("underline"))}
+        <span className="composer__menu-wrap">{dropdown("color", "Text colour", <Baseline size={17} />)}
+          {menu === "color" && <span className="composer__menu composer__swatches" role="menu">{composerColors.map((color) => <button key={color} type="button" role="menuitem" aria-label={color} title={color} style={{ background: color }} onMouseDown={keep} onClick={() => format("foreColor", color)} />)}</span>}</span>
+        <i className="composer__sep" />
+        <span className="composer__menu-wrap">{dropdown("align", "Align", <AlignLeft size={17} />)}
+          {menu === "align" && <span className="composer__menu composer__menu--row" role="menu">{composerAligns.map(([command, label, Icon]) => <button key={command} type="button" role="menuitem" className="composer__icon" aria-label={label} title={label} onMouseDown={keep} onClick={() => format(command)}><Icon size={17} /></button>)}</span>}</span>
+        {tool("Numbered list", ListOrdered, () => format("insertOrderedList"), active.includes("insertOrderedList"))}
+        {tool("Bulleted list", ListBullets, () => format("insertUnorderedList"), active.includes("insertUnorderedList"))}
+        {tool("Indent less", IndentDecrease, () => format("outdent"))}
+        {tool("Indent more", IndentIncrease, () => format("indent"))}
+        <i className="composer__sep" />
+        {tool("Remove formatting", RemoveFormatting, () => format("removeFormat"))}
+      </div>}
+      <footer className="composer__tools">
+        <button type="submit" className="composer__send" disabled={busy}>{busy ? "Sending..." : "Send"}</button>
+        {email ? <>
+          <button type="button" className={`composer__icon composer__aa${toolbar ? " is-on" : ""}`} aria-label="Formatting options" title="Formatting options" aria-pressed={toolbar} onClick={() => setToolbar(!toolbar)}><CaseSensitive size={20} /></button>
+          {tool("Insert link", LinkIcon, addLink)}
+        </> : <small className="composer__count">{text.length} / 1600{text.length > 160 ? ` · ${Math.ceil(text.length / 153)} texts` : ""}</small>}
+        <button type="button" className="composer__icon composer__discard" aria-label="Discard draft" title="Discard draft" disabled={busy} onClick={onClose}><Trash2 size={17} /></button>
+      </footer>
+    </>}
+  </form>;
+}
+
+function Unibox({ messages, leads, onRefresh, onCompose, onOpenLead, onSetup }: { messages: NonNullable<State["messages"]>; leads: Lead[]; onRefresh: () => Promise<unknown>; onCompose: (lead: Lead, channel: "sms" | "email") => void; onOpenLead: (id: string) => void; onSetup: () => void }) {
+  const [selected, setSelected] = useState<string | null>(null);
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [replying, setReplying] = useState(false);
+  const [replyError, setReplyError] = useState("");
+  const [newText, setNewText] = useState(false);
+  const [channel, setChannel] = useState<"sms" | "email">("sms");
+  const [filter, setFilter] = useState<"all" | "sms" | "email">("all");
+  const [recipientId, setRecipientId] = useState("");
+  const [recipientSearch, setRecipientSearch] = useState("");
+  const messageList = useRef<HTMLDivElement>(null);
+  const threads = new Map<string, typeof messages>();
+  for (const message of messages) {
+    const key = message.channel === "email" ? `email:${message.threadId || message.sid}` : message.from?.replace(/\D/g, "") || `unknown:${message.sid}`;
+    threads.set(key, [...(threads.get(key) || []), message]);
+  }
+  const conversations = [...threads.entries()].map(([key, items]) => {
+    const ordered = [...items].sort((a, b) => a.at.localeCompare(b.at));
+    const latest = ordered[ordered.length - 1];
+    const lead = leads.find((item) => ordered.some((message) => message.leadId === item.id));
+    return { key, items: ordered, latest, lead, name: lead ? leadLabel(lead) : latest.from || "Unknown sender" };
+  }).sort((a, b) => b.latest.at.localeCompare(a.latest.at));
+  const shown = conversations.filter((thread) => filter === "all" || (filter === "email" ? thread.latest.channel === "email" : thread.latest.channel !== "email"));
+  const active = shown.find((thread) => thread.key === selected) || shown[0];
+  useEffect(() => { if (messageList.current) messageList.current.scrollTop = messageList.current.scrollHeight; }, [active?.key, active?.latest.sid]);
+  const initials = (name: string) => name.trim().split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase() || "?";
+  const reply = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!active || replying || !drafts[active.key]?.trim()) return;
+    const key = active.key;
+    setReplying(true); setReplyError("");
+    try {
+      await api("/api/unibox/reply", { method: "POST", body: JSON.stringify({ messageSid: active.latest.sid, text: drafts[key] }) });
+      setDrafts((current) => ({ ...current, [key]: "" }));
+      try { await onRefresh(); } catch { setReplyError("The message was accepted, but the inbox could not refresh. Reload to see it."); }
+    } catch (cause) { setReplyError(cause instanceof Error ? cause.message : "Could not send the message."); }
+    finally { setReplying(false); }
+  };
+  return <section className={`unibox${selected && active?.key === selected ? " unibox--reading" : ""}`} aria-label="Unibox">
+    <p className="unibox__intro">Your texts and connected Gmail conversations appear here.</p>
+    <div className="unibox__layout">
+      <aside className="unibox__sidebar" aria-label="Conversations">
+        <div className="unibox__sidebar-heading"><div><h2>Inbox</h2><span>{shown.length} {shown.length === 1 ? "conversation" : "conversations"}</span></div><button type="button" className="quiet-button" onClick={() => setNewText((open) => !open)} aria-expanded={newText}><Plus size={15} /> New message</button></div>
+        <div className="unibox__filters"><div className="segmented" role="group" aria-label="Filter conversations">{([ ["all", "All"], ["sms", "Texts"], ["email", "Email"] ] as const).map(([value, label]) => <button key={value} type="button" className={filter === value ? "is-active" : ""} aria-pressed={filter === value} disabled={replying} onClick={() => { setFilter(value); setSelected(null); setReplyError(""); }}>{label}</button>)}</div></div>
+        {newText && <div className="unibox__new-text"><label htmlFor="unibox-channel">Message type</label><select id="unibox-channel" value={channel} onChange={(event) => { setChannel(event.target.value as "sms" | "email"); setRecipientId(""); }}><option value="sms">Text message</option><option value="email">Email</option></select><label htmlFor="unibox-recipient-search">Find a lead</label><input id="unibox-recipient-search" type="search" value={recipientSearch} onChange={(event) => { setRecipientSearch(event.target.value); setRecipientId(""); }} placeholder="Search name, company, number or email" /><label htmlFor="unibox-recipient">Choose a lead</label><select id="unibox-recipient" value={recipientId} onChange={(event) => setRecipientId(event.target.value)}><option value="">Select a lead…</option>{leads.filter((lead) => (channel === "email" || lead.phone) && `${leadLabel(lead)} ${lead.company} ${lead.phone} ${Object.values(lead.details || {}).join(" ")}`.toLowerCase().includes(recipientSearch.trim().toLowerCase())).map((lead) => <option key={lead.id} value={lead.id}>{leadLabel(lead)}{channel === "sms" && lead.phone ? ` · ${lead.phone}` : ` · ${lead.company}`}</option>)}</select><button type="button" className="quiet-button" disabled={!recipientId} onClick={() => { const lead = leads.find((item) => item.id === recipientId); if (lead) { setNewText(false); setFilter(channel); setSelected(channel === "sms" ? normalizePhone(lead.phone).phone.replace(/\D/g, "") : null); onCompose(lead, channel); } }}>Write {channel === "sms" ? "text" : "email"}</button></div>}
+        {!shown.length ? <div className="unibox__empty-list"><b>{filter === "all" ? "No messages yet" : filter === "sms" ? "No texts yet" : "No emails yet"}</b><p>{filter === "email" ? "Emails sent through Gmail and their replies appear here." : "Incoming texts will appear here."}</p>{filter !== "email" && <button type="button" className="text-link" onClick={onSetup}>Check incoming settings</button>}</div> : <div className="unibox__threads">{shown.map((thread) => <button type="button" key={thread.key} className={`unibox__thread${active?.key === thread.key ? " is-active" : ""}`} aria-current={active?.key === thread.key ? "true" : undefined} aria-label={`${thread.name}, ${messageChannel(thread.latest)}, ${new Date(thread.latest.at).toLocaleDateString()}`} disabled={replying} onClick={() => { setSelected(thread.key); setReplyError(""); }}>
+          <span className={`unibox__avatar${thread.lead ? " unibox__avatar--face" : ""}`} aria-hidden="true">{thread.lead ? <LeadFace id={thread.lead.id} /> : initials(thread.name)}</span><span className="unibox__thread-content"><span className="unibox__thread-top"><span className="unibox__thread-name"><b title={thread.name}>{thread.name}</b><span className={`unibox__channel-icon unibox__channel-icon--${messageChannel(thread.latest).toLowerCase()}`}><ChannelIcon name={messageChannel(thread.latest)} /><span className="unibox__channel-tooltip" aria-hidden="true">{messageChannel(thread.latest)}</span></span></span><time dateTime={thread.latest.at}>{new Date(thread.latest.at).toLocaleDateString(undefined, { month: "short", day: "numeric" })}</time></span>
+          <span className="unibox__preview">{thread.latest.direction === "outgoing" ? "You: " : ""}{thread.latest.body || (thread.latest.mediaCount ? "Attachment" : "No text content")}</span></span>
+        </button>)}</div>}
+      </aside>
+      <div className="unibox__conversation" aria-label="Selected conversation">
+        {active ? <><header className="unibox__conversation-header"><button type="button" className="text-link unibox__back" onClick={() => setSelected(null)}>← All conversations</button><span className={`unibox__avatar${active.lead ? " unibox__avatar--face" : ""}`} aria-hidden="true">{active.lead ? <LeadFace id={active.lead.id} /> : initials(active.name)}</span><div><h2>{active.name}{uniboxTags(active).map((tag) => <span key={tag.label} className={`campaign-tag${tag.status ? " campaign-tag--status" : ""}`}>{tag.label}</span>)}</h2><p>{active.latest.channel === "email" ? `Email · ${active.latest.from} · ${active.latest.subject || "No subject"}` : `Text message${active.latest.from ? ` · ${formatPhone(active.latest.from)}` : ""}`}</p></div>{active.lead && <button type="button" className="quiet-button" onClick={() => onOpenLead(active.lead!.id)}>View lead</button>}</header>
+          <div className="unibox__messages" ref={messageList}>{active.items.map((message, index) => {
+            const day = new Date(message.at).toLocaleDateString(undefined, { month: "long", day: "numeric", year: "numeric" });
+            const previous = index ? new Date(active.items[index - 1].at).toLocaleDateString(undefined, { month: "long", day: "numeric", year: "numeric" }) : "";
+            return <Fragment key={message.sid}>{day !== previous && <div className="unibox__day"><span>{day}</span></div>}<article className={`unibox__message${message.direction === "outgoing" ? " is-outgoing" : ""}`}><div className="unibox__bubble"><p>{message.body || "No text content"}</p>{message.mediaCount > 0 && <small>{message.mediaCount} attachment{message.mediaCount === 1 ? "" : "s"} not available in Open Dialer yet.</small>}</div><div className="unibox__message-meta"><span>{message.direction === "outgoing" ? "You" : active.name}</span><time dateTime={message.at}>{new Date(message.at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}</time></div></article></Fragment>;
+          })}</div>
+          <form className="unibox__reply" onSubmit={(event) => void reply(event)}><label className="sr-only" htmlFor="unibox-reply">Reply to {active.name}</label><div className="unibox__composer"><textarea id="unibox-reply" rows={2} maxLength={1600} disabled={replying} value={drafts[active.key] || ""} onChange={(event) => setDrafts((current) => ({ ...current, [active.key]: event.target.value }))} placeholder={`Message ${active.name}…`} /><div className="unibox__composer-footer"><span>{active.latest.channel === "email" ? "Email" : "SMS"} · {drafts[active.key]?.length || 0}/1600</span><button className="primary-button" type="submit" disabled={replying || !drafts[active.key]?.trim()}><Send size={15} /> {replying ? "Sending…" : active.latest.channel === "email" ? "Send email" : "Send text"}</button></div></div>{replyError && <p className="form-error" role="alert">{replyError}</p>}</form>
+        </> : <div className="unibox__empty-conversation"><b>Your conversations will appear here</b><p>Select a conversation to read and reply.</p></div>}
+      </div>
+    </div>
+  </section>;
+}
+
+function IncomingSetup({ localSetup }: { localSetup: boolean }) {
+  const [setup, setSetup] = useState<{ number: string; voiceUrl: string; smsUrl: string; automatic: boolean; routingError: string } | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const load = () => api<{ number: string; voiceUrl: string; smsUrl: string; automatic: boolean; routingError: string }>("/api/twilio/incoming-setup").then(setSetup).catch((cause) => setError(cause instanceof Error ? cause.message : "Could not load the setup."));
+  const connect = async () => {
+    setBusy(true); setError("");
+    try { await api("/api/twilio/incoming-setup", { method: "POST" }); await load(); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : "Could not connect the number."); }
+    finally { setBusy(false); }
+  };
+  return <details className="incoming-setup" onToggle={(event) => { if (!event.currentTarget.open) return; setError(""); void load(); }}>
+    <summary>Set up incoming calls and texts</summary>
+    <div>
+      <p>Connect your Twilio number to receive calls and texts here. Open Dialer will update its addresses automatically when your public address changes.</p>
+      <p><b>Before connecting:</b> this replaces the number's existing call and message webhook routing. Check any existing Twilio Function, forwarding or other app first. A Twilio Messaging Service may use its own incoming message routing.</p>
+      {setup && <><p>{setup.routingError ? setup.routingError : setup.automatic ? "Automatic routing is enabled." : "Automatic routing is not connected yet."}</p><button type="button" className="quiet-button" disabled={busy} onClick={() => void connect()}>{busy ? "Connecting…" : setup.automatic ? "Reconnect number" : "Connect calls and texts"}</button></>}
+      {error ? <p className="form-error" role="alert">{error} If the app was updated while running, restart Open Dialer and refresh this page, then try again.</p> : setup ? <div className="incoming-setup__addresses"><label>Voice webhook for {setup.number}<input readOnly value={setup.voiceUrl} onFocus={(event) => event.currentTarget.select()} /></label><label>Incoming message webhook for {setup.number}<input readOnly value={setup.smsUrl} onFocus={(event) => event.currentTarget.select()} /></label></div> : <p>Loading your webhook addresses…</p>}
+      <h3>Check your setup</h3>
+      <ol>
+        {localSetup ? <li>Keep Open Dialer and its startup window running. Start it with <b>Start Open Dialer.bat</b> so Twilio can reach it through the tunnel.</li> : <li>Keep your Open Dialer server and its public HTTPS address available so Twilio can reach it.</li>}
+        <li>Choose <b>Connect calls and texts</b> above. If your number uses a Messaging Service, check its inbound routing in <a href="https://console.twilio.com/" target="_blank" rel="noreferrer">Twilio <ExternalLink size={13} aria-hidden="true" /></a> too.</li>
+        <li>Return to <b>Calls</b> and check that it says <b>Listening in this browser</b>. If not, choose <b>Listen for calls</b>. Keep the browser open and call your Twilio number from another phone to test it.</li>
+      </ol>
+      {localSetup ? <p>After a restart, Open Dialer updates the temporary tunnel address automatically. Calls and texts cannot reach it while your computer or tunnel is offline.</p> : <p>Calls and texts cannot reach Open Dialer while the server or its public connection is offline.</p>}
     </div>
   </details>;
 }
@@ -1791,54 +2090,51 @@ function CallHistory({
     anchor.click();
     URL.revokeObjectURL(href);
   };
-  const subtitle = view === "conversations" ? `${entries.length} recorded connects` : view === "attempts" ? `${entries.length} recorded call attempts` : view === "incoming" ? `${entries.length} incoming calls` : view === "missed" ? `${entries.length} missed calls` : `${entries.length} callbacks`;
+  const count = entries.length;
+  const subtitle = view === "conversations" ? `${count} recorded ${count === 1 ? "connect" : "connects"}` : view === "attempts" ? `${count} recorded call ${count === 1 ? "attempt" : "attempts"}` : view === "incoming" ? `${count} incoming ${count === 1 ? "call" : "calls"}` : view === "missed" ? `${count} missed ${count === 1 ? "call" : "calls"}` : `${count} ${count === 1 ? "callback" : "callbacks"}`;
 
   return (
     <section className="calls-page" aria-label="Calls">
       <header className="calls-page__header">
-        <p className="calls-page__summary">{subtitle}</p>
+        <div className="calls-page__intro"><b>Call activity</b><p>Review your calls and follow up with the right people.</p></div>
         <div className="calls-page__actions">
           <button className="calls-outline-button" onClick={onOpenDialer}>
             <Phone size={15} /> Phone dialer
           </button>
-          <button className="calls-export-button" onClick={exportCalls} disabled={!entries.length}>
-            Export
+          <button className="calls-outline-button" onClick={exportCalls} disabled={!entries.length}>
+            <FileDown size={15} /> Export
           </button>
         </div>
       </header>
 
-      {isOwner && <section className="incoming-status" aria-label="Incoming calling"><div><b>Incoming calls</b><span>{!incomingEnabled ? "Incoming calls are off" : listening === "ready" ? "Listening in this browser" : listening === "connecting" ? "Connecting…" : listening === "error" ? "Not listening — try again" : "Not listening in this browser"}</span></div>{!incomingEnabled ? <button type="button" className="quiet-button" onClick={onIncomingSettings}>Open settings</button> : listening === "ready" ? <button type="button" className="quiet-button" disabled={incomingActive} onClick={onStopListening}>Stop listening</button> : <button type="button" className="quiet-button" disabled={listening === "connecting" || incomingActive} onClick={onListen}>Listen for calls</button>}</section>}
+      {isOwner && <section className="incoming-status" aria-label="Incoming calling"><span className="incoming-status__icon" aria-hidden="true"><PhoneCall size={18} /></span><div><b>Incoming calls</b><span><i className={`incoming-status__dot${incomingEnabled && listening === "ready" ? " is-ready" : ""}`} aria-hidden="true" />{!incomingEnabled ? "Incoming calls are off" : listening === "ready" ? "Listening in this browser" : listening === "connecting" ? "Connecting…" : listening === "error" ? "Not listening — try again" : "Not listening in this browser"}</span></div>{!incomingEnabled ? <button type="button" className="quiet-button" onClick={onIncomingSettings}>Open settings</button> : listening === "ready" ? <button type="button" className="quiet-button" disabled={incomingActive} onClick={onStopListening}>Stop listening</button> : <button type="button" className="quiet-button" disabled={listening === "connecting" || incomingActive} onClick={onListen}>Listen for calls</button>}</section>}
 
-      <div className="calls-limit" aria-label="Call history status">
-        <strong>{calls.length} calls recorded</strong>
-        <span>Every outcome is retained in this workspace and can be exported.</span>
-        <button type="button" onClick={onUpgrade}>Manage calling settings →</button>
-      </div>
-
-      <div className="calls-tabs" role="tablist" aria-label="Call history view">
+      <section className="calls-history" aria-label="Call history">
+      <header className="calls-history__heading"><div><h2>Call history</h2><p>{calls.length} {calls.length === 1 ? "call" : "calls"} recorded · {subtitle}</p></div><button type="button" className="text-link" onClick={onUpgrade}>Calling settings <ArrowRight size={14} /></button></header>
+      <div className="calls-tabs" role="group" aria-label="Call history view">
         <button
           className={view === "conversations" ? "is-active" : ""}
-          aria-selected={view === "conversations"}
+          aria-pressed={view === "conversations"}
           onClick={() => setView("conversations")}
         >
           Connects
         </button>
         <button
           className={view === "attempts" ? "is-active" : ""}
-          aria-selected={view === "attempts"}
+          aria-pressed={view === "attempts"}
           onClick={() => setView("attempts")}
         >
           All attempts
         </button>
         <button
           className={view === "callbacks" ? "is-active" : ""}
-          aria-selected={view === "callbacks"}
+          aria-pressed={view === "callbacks"}
           onClick={() => setView("callbacks")}
         >
           Callbacks
         </button>
-        <button className={view === "incoming" ? "is-active" : ""} aria-selected={view === "incoming"} onClick={() => { setView("incoming"); setOutcome("All outcomes"); }}>Incoming</button>
-        <button className={view === "missed" ? "is-active" : ""} aria-selected={view === "missed"} onClick={() => { setView("missed"); setOutcome("All outcomes"); }}>Missed</button>
+        <button className={view === "incoming" ? "is-active" : ""} aria-pressed={view === "incoming"} onClick={() => { setView("incoming"); setOutcome("All outcomes"); }}>Incoming</button>
+        <button className={view === "missed" ? "is-active" : ""} aria-pressed={view === "missed"} onClick={() => { setView("missed"); setOutcome("All outcomes"); }}>Missed</button>
       </div>
 
       {!isCallbacks && (
@@ -1874,7 +2170,8 @@ function CallHistory({
         </div>
       )}
 
-      {!entries.length ? <div className="calls-empty"><p>{view === "incoming" ? "No incoming calls in this view." : view === "missed" ? "No missed calls in this view." : !calls.length ? "Your call history starts here." : isCallbacks ? "No callbacks match this view." : "No calls match this view."}</p><span>{view === "incoming" || view === "missed" ? "Incoming calls appear after the Twilio number is configured." : !calls.length ? <>Make or log a call to see its result here. <button type="button" onClick={onStartDialing}>Open leads →</button></> : <>Try another view or date range. <button type="button" onClick={() => { setQuery(""); setOutcome("All outcomes"); setRange("All time"); setView("attempts"); }}>Show all attempts →</button></>}</span></div> : <div className="call-history-list">{entries.map((call) => <article key={call.id}><div>{call.lead ? <button type="button" className="text-link" onClick={() => onOpenLead(call.lead!.id)}><b>{leadLabel(call.lead)}</b></button> : <b>Unknown caller</b>}<small>{call.direction === "incoming" ? `Incoming · ${call.callerNumber || "Unknown number"}` : `${call.lead?.company} · ${call.lead ? formatPhone(call.lead.phone, call.lead.extension) : ""}`}</small></div><Status tone={call.outcome === "Missed" || call.outcome === "Do not call" || call.outcome === "Didn't connect" ? "alert" : call.outcome === "Incoming" || call.outcome === "In progress" || call.outcome === "Call ended" ? "quiet" : "good"}>{call.outcome}</Status><div><small>{dueLabel(call.at).text}{call.seconds ? ` · ${clockOf(call.seconds)}` : ""}</small>{call.note && <p>{call.note}</p>}{call.transcript?.length ? <details className="call-transcript"><summary>Transcript · {call.transcript.length} line{call.transcript.length === 1 ? "" : "s"}</summary>{call.transcript.map((line, index) => <p key={index} className={`is-${line.who}`}><b>{line.who === "you" ? "You" : "Them"}</b> {line.text}</p>)}</details> : null}</div></article>)}</div>}
+      {!entries.length ? <div className="calls-empty"><p>{view === "incoming" ? "No incoming calls in this view." : view === "missed" ? "No missed calls in this view." : !calls.length ? "Your call history starts here." : isCallbacks ? "No callbacks match this view." : "No calls match this view."}</p><span>{view === "incoming" || view === "missed" ? "Incoming calls appear after the Twilio number is configured." : !calls.length ? <>Make or log a call to see its result here. <button type="button" onClick={onStartDialing}>Open leads →</button></> : <>Try another view or date range. <button type="button" onClick={() => { setQuery(""); setOutcome("All outcomes"); setRange("All time"); setView("attempts"); }}>Show all attempts →</button></>}</span></div> : <div className="call-history-list">{entries.map((call) => <article key={call.id}><div className="call-history-list__person"><span className="call-history-list__icon" aria-hidden="true"><Phone size={16} /></span><div>{call.lead ? <button type="button" className="text-link" onClick={() => onOpenLead(call.lead!.id)}><b>{leadLabel(call.lead)}</b></button> : <b>Unknown caller</b>}<small>{call.direction === "incoming" ? `Incoming · ${call.callerNumber || "Unknown number"}` : `${call.lead?.company} · ${call.lead ? formatPhone(call.lead.phone, call.lead.extension) : ""}`}</small></div></div><Status tone={call.outcome === "Missed" || call.outcome === "Do not call" || call.outcome === "Didn't connect" ? "alert" : call.outcome === "Incoming" || call.outcome === "In progress" || call.outcome === "Call ended" ? "quiet" : "good"}>{call.outcome}</Status><div className="call-history-list__details"><small>{dueLabel(call.at).text}{call.seconds ? ` · ${clockOf(call.seconds)}` : ""}</small>{call.note && <p>{call.note}</p>}{call.transcript?.length ? <details className="call-transcript"><summary>Transcript · {call.transcript.length} line{call.transcript.length === 1 ? "" : "s"}</summary>{call.transcript.map((line, index) => <p key={index} className={`is-${line.who}`}><b>{line.who === "you" ? "You" : "Them"}</b> {line.text}</p>)}</details> : null}</div></article>)}</div>}
+      </section>
     </section>
   );
 }
@@ -2870,25 +3167,19 @@ function LeadList({
 
   return (
     <section className="lead-workspace">
-      <div className="lead-buckets" role="tablist" aria-label="Lead status">
+      <section className="lead-records" aria-label="Lead list">
+      <header className="lead-records__heading"><div><h2>Lead list</h2><p>{leads.length} {leads.length === 1 ? "lead" : "leads"} · {visibleLeads.length} shown</p></div></header>
+      <div className="lead-buckets" role="group" aria-label="Lead status">
         {tabs.map((tab) => (
           <button
             type="button"
             key={tab.key}
-            role="tab"
-            aria-selected={segment === tab.key}
+            aria-pressed={segment === tab.key}
             className={segment === tab.key ? "lead-bucket is-active" : "lead-bucket"}
             onClick={() => setSegment(tab.key)}
           >
-            <span><tab.icon size={16} aria-hidden="true" />{tab.label}</span>
+            <span>{tab.label}</span>
             <strong>{tab.count}</strong>
-            <small>{tab.detail}</small>
-            {tab.key === "all" && (
-              <div className="lead-bucket__quota" aria-label={`${leads.length} active leads`}>
-                <span><i style={{ width: `${Math.min(100, leads.length * 8)}%` }} /></span>
-                <em>{leads.length} active leads</em>
-              </div>
-            )}
           </button>
         ))}
       </div>
@@ -3022,14 +3313,9 @@ function LeadList({
         )}
       </div>
       <footer className="lead-pagination">
-        <span>Showing <b>{visibleLeads.length ? 1 : 0}</b> to <b>{visibleLeads.length}</b> of <b>{visibleLeads.length}</b> prospects</span>
-        <div>
-          <span>Per page: <b>50</b></span>
-          <button type="button" disabled>Previous</button>
-          <span>Page <b>1</b> of <b>1</b></span>
-          <button type="button" disabled>Next</button>
-        </div>
+        <span>Showing <b>{visibleLeads.length}</b> {visibleLeads.length === 1 ? "lead" : "leads"}</span>
       </footer>
+      </section>
     </section>
   );
 }
@@ -4501,6 +4787,7 @@ function ScriptsPage({ leads, calls, settings, campaign, onPick, onEdit, onChang
 
 // ---- Automations, n8n style ----
 const triggerInfo: Record<AutomationTrigger, { title: string; detail: string; icon: typeof PhoneCall }> = {
+  sms_received: { title: "Text received", detail: "When a text arrives from a matched lead", icon: MessageSquare },
   qualified: { title: "Qualifiers answered", detail: "When a caller saves a lead's qualifier answers", icon: ListChecks },
   lead: { title: "Lead comes up", detail: "When a lead opens on the call screen", icon: UserRound },
   outcome: { title: "Call outcome logged", detail: "After you log how a call went", icon: ClipboardList },
@@ -4520,7 +4807,7 @@ const stepInfo: Record<AutomationStep["type"], { title: string; detail: string; 
   followup: { title: "Follow up later", detail: "Set the follow-up some business days out", icon: CalendarClock },
 };
 // Which steps make sense after each trigger.
-const stepsFor: Record<AutomationTrigger, AutomationStep["type"][]> = { lead: ["if", "say"], outcome: ["ai", "if", "wait", "email", "sms", "stage", "followup"], voicemail: ["if", "play"], transcribed: ["ai", "ask", "if", "wait", "email", "sms", "stage", "followup"], qualified: ["if", "wait", "email", "sms", "stage", "followup"] };
+const stepsFor: Record<AutomationTrigger, AutomationStep["type"][]> = { lead: ["if", "say"], outcome: ["ai", "if", "wait", "email", "sms", "stage", "followup"], voicemail: ["if", "play"], transcribed: ["ai", "ask", "if", "wait", "email", "sms", "stage", "followup"], qualified: ["if", "wait", "email", "sms", "stage", "followup"], sms_received: ["ai", "if", "wait", "email", "sms", "stage", "followup"] };
 const conditionOps: ConditionOp[] = ["is", "is not", "contains", "is empty", "is not empty"];
 function newStep(type: AutomationStep["type"]): AutomationStep {
   if (type === "if") return { type, field: "", op: "is", value: "" };
@@ -4535,6 +4822,7 @@ function newStep(type: AutomationStep["type"]): AutomationStep {
   return { type, days: 2 };
 }
 function fieldLabel(field: string) {
+  if (field === "message") return "Received text";
   if (field === "qualifier:__all__") return "All qualifiers met";
   if (field.startsWith("qualifier:")) return field.slice(10);
   if (field.startsWith("detail:")) return field.slice(7);
@@ -4732,7 +5020,7 @@ function AutomationEditor({ automation, leads: allLeads, settings: allSettings, 
   const columns = [...new Set(leads.flatMap((lead) => Object.keys(lead.details || {})))].sort();
   const asked = flowSteps(draft).flatMap((item) => ((item.type === "ask" || item.type === "ai") && item.field.trim() ? [[`output:${item.field.trim()}`, `${item.field.trim()} (this run's AI output)`] as [string, string]] : []));
   const qualifiers = [...new Set((draft.campaigns?.length ? draft.campaigns : campaignNames).flatMap((name) => allSettings[name]?.bookingCriteria || []))];
-  const fields: [string, string][] = [...(selectedTriggers.includes("qualified") ? [["qualifier:__all__", "All qualifiers met"], ...qualifiers.map((item) => [`qualifier:${item}`, `Qualifier: ${item}`])] as [string, string][] : []), ...asked, ...scriptVariables(scripts).map((name) => [name, `{{${name}}}`] as [string, string]), ...variableFields.filter(([key]) => key !== "phone"), ...columns.map((column) => [`detail:${column}`, column] as [string, string])];
+  const fields: [string, string][] = [...(selectedTriggers.includes("sms_received") ? [["message", "Received text"]] as [string, string][] : []), ...(selectedTriggers.includes("qualified") ? [["qualifier:__all__", "All qualifiers met"], ...qualifiers.map((item) => [`qualifier:${item}`, `Qualifier: ${item}`])] as [string, string][] : []), ...asked, ...scriptVariables(scripts).map((name) => [name, `{{${name}}}`] as [string, string]), ...variableFields.filter(([key]) => key !== "phone"), ...columns.map((column) => [`detail:${column}`, column] as [string, string])];
   const openNode = panel && panel !== "trigger" && panel !== "add" ? nodes.find((node) => node.id === panel) : undefined;
   const step = openNode?.step || undefined;
   const connect = (edge: FlowEdge) => {
@@ -4825,6 +5113,7 @@ function AutomationEditor({ automation, leads: allLeads, settings: allSettings, 
                 ))}
               </fieldset>
               {selectedTriggers.includes("transcribed") && <p className="campaign-settings__hint">Call transcribed needs Live transcription switched on in Settings → Features & costs. It runs once the transcript is in and you've logged the outcome.</p>}
+              {selectedTriggers.includes("sms_received") && <p className="campaign-settings__hint">Runs when the sender matches exactly one lead. Unknown or shared numbers and opt-out texts don't start this automation. Use Received text in an If step, or {"{{message}}"} in a message or prompt.</p>}
               {selectedTriggers.some((trigger) => trigger === "outcome" || trigger === "transcribed") && (
                 <fieldset className="flow-outcomes">
                   <legend>Which outcomes for call events? None ticked means any.</legend>
@@ -4863,6 +5152,8 @@ function AutomationEditor({ automation, leads: allLeads, settings: allSettings, 
 
 // One step's settings in the side panel.
 function StepSettings({ step, fields, leads, settings, vault, campaigns = [], onOpenVault, onChange, onRemove }: { step: AutomationStep; fields: [string, string][]; leads: Lead[]; settings: Record<string, CampaignSettings>; vault: Recording[]; campaigns?: string[]; onOpenVault: () => void; onChange: (step: AutomationStep) => void; onRemove: () => void }) {
+  const [gmail, setGmail] = useState<State["gmail"]>(null);
+  useEffect(() => { if (step.type === "email") void api<State>("/api/state").then((state) => setGmail(state.gmail)).catch(() => {}); }, [step.type]);
   const variablesOf = (lead: Lead) => settings[scriptCampaignOf(lead, settings) || ""]?.variables;
   const values = step.type === "if" && step.field ? [...new Set(leads.map((lead) => fieldValue(step.field, lead, variablesOf(lead))).filter(Boolean))].slice(0, 50) : [];
   const matching = step.type === "if" && step.field ? leads.filter((lead) => matches(step, lead, variablesOf(lead))).length : 0;
@@ -4876,7 +5167,7 @@ function StepSettings({ step, fields, leads, settings, vault, campaigns = [], on
           {!step.op.includes("empty") && (
             <label>Value{step.field.startsWith("qualifier:") ? <select value={step.value} onChange={(event) => onChange({ ...step, value: event.target.value })}><option value="">Choose…</option><option>Yes</option><option>No</option></select> : <><input value={step.value} list="flow-values" onChange={(event) => onChange({ ...step, value: event.target.value })} placeholder={values[0] || "no website"} /><datalist id="flow-values">{values.map((value) => <option key={value} value={value} />)}</datalist></>}</label>
           )}
-          {step.field && !step.field.startsWith("qualifier:") && <small className="flow-step-settings__count">{matching} of {leads.length} lead{leads.length === 1 ? "" : "s"} match.</small>}
+          {step.field && step.field !== "message" && !step.field.startsWith("qualifier:") && <small className="flow-step-settings__count">{matching} of {leads.length} lead{leads.length === 1 ? "" : "s"} match.</small>}
         </>
       )}
       {step.type === "ask" && (
@@ -4900,9 +5191,10 @@ function StepSettings({ step, fields, leads, settings, vault, campaigns = [], on
       )}
       {step.type === "email" && (
         <>
+          {gmail && <label>From<select value={step.from || ""} onChange={(event) => onChange({ ...step, from: event.target.value })}><option value="">Default ({gmail.from})</option>{gmail.aliases.map((alias) => <option key={alias.email} value={alias.email}>{alias.email}</option>)}</select></label>}
           <label>Send to<select value={step.to} onChange={(event) => onChange({ ...step, to: event.target.value })}><option value="" disabled>The lead's email field…</option>{fields.filter(([value]) => value.startsWith("detail:")).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select><small>Leads without an email there are skipped.</small></label>
           <label>Subject<input value={step.subject} onChange={(event) => onChange({ ...step, subject: event.target.value })} placeholder="Following up, {{first_name}}" /></label>
-          <label>Email<textarea rows={6} value={step.body} onChange={(event) => onChange({ ...step, body: event.target.value })} placeholder={"Hi {{first_name}},\n\n{{output:AI output}}"} /><small>Use {"{{call_time}}"} (UTC), {"{{outcome}}"}, {"{{transcript}}"}, lead fields, or {"{{output:AI output}}"} from an earlier AI node. Missing call context or AI output stops this branch. Sent from Settings → Email; free plan: {prices.resend.free.toLowerCase()}.</small></label>
+          <label>Email<textarea rows={6} value={step.body} onChange={(event) => onChange({ ...step, body: event.target.value })} placeholder={"Hi {{first_name}},\n\n{{output:AI output}}"} /><small>Use {"{{call_time}}"} (UTC), {"{{outcome}}"}, {"{{transcript}}"}, lead fields, or {"{{output:AI output}}"} from an earlier AI node. Missing call context or AI output stops this branch. Sent from Settings → Email.</small></label>
         </>
       )}
       {step.type === "sms" && (
@@ -5452,7 +5744,11 @@ function BookingChecklist({ lead, campaign, criteria, onBook, onClose }: { lead:
   const complete = criteria.every((item) => typeof answers[item] === "boolean");
   const save = async () => {
     setBusy(true); setError("");
-    try { await api("/api/qualifiers", { method: "POST", body: JSON.stringify({ leadId: lead.id, campaign, answers }) }); setSaved(true); }
+    try {
+      await api("/api/qualifiers", { method: "POST", body: JSON.stringify({ leadId: lead.id, campaign, answers }) });
+      setSaved(true);
+      if (criteria.every((item) => answers[item])) onBook();
+    }
     catch (cause) { setError(cause instanceof Error ? cause.message : "Couldn't save qualifiers."); }
     finally { setBusy(false); }
   };
@@ -5466,7 +5762,7 @@ function BookingChecklist({ lead, campaign, criteria, onBook, onClose }: { lead:
         <div className="booking-checklist__items">{criteria.map((item) => <fieldset key={item} disabled={saved || busy}><legend>{item}</legend>{[true, false].map((value) => <label key={String(value)}><input type="radio" name={item} checked={answers[item] === value} onChange={() => setAnswers((current) => ({ ...current, [item]: value }))} /> {value ? "Yes" : "No"}</label>)}</fieldset>)}</div>
         {error && <p className="form-error" role="alert">{error}</p>}
         {saved && <p role="status">Answers saved{criteria.every((item) => answers[item]) ? "." : ". This lead did not meet every qualifier."}</p>}
-        <div className="task-dialog__actions"><button type="button" className="quiet-button" onClick={onClose}>{saved ? "Close" : "Cancel"}</button>{!saved ? <button type="button" className="primary-button" disabled={!complete || busy} onClick={() => void save()}>{busy ? "Saving…" : "Save answers"}</button> : <button type="button" className="primary-button" disabled={!criteria.every((item) => answers[item])} onClick={onBook}>Open booking page</button>}</div>
+        <div className="task-dialog__actions"><button type="button" className="quiet-button" onClick={onClose}>{saved ? "Close" : "Cancel"}</button>{!saved ? <button type="button" className="primary-button" disabled={!complete || busy} onClick={() => void save()}>{busy ? "Saving…" : complete && !criteria.every((item) => answers[item]) ? "Save answers" : "Next"}</button> : criteria.every((item) => answers[item]) && <button type="button" className="primary-button" onClick={onBook}>Open booking page</button>}</div>
       </section>
     </div>
   );
@@ -5518,7 +5814,7 @@ type SetupStep = { done: boolean; title: string; body: string; target: GuideTarg
 
 // The setup steps, used by the checklist and the guided tour. Owners set up calling for their company; callers only
 // need their leads and a first call. Optional steps never hold back "set up", since plenty of people call alone.
-function setupSteps(state: State): SetupStep[] {
+function setupSteps(state: State, localSetup: boolean): SetupStep[] {
   const realCalls = state.calls.filter((call) => call.outcome !== "In progress" || "sid" in call);
   const firstCall: SetupStep = { done: realCalls.length > 0, title: "Make your first call", body: "Pick a campaign and press Start calling. The lead's details and script sit under the phone number; hover any detail and click the pin to keep it at the top for the whole campaign. After the call, log the outcome and the next lead comes up on its own.", target: "queue", action: "Open Dialer", screen: "queue", spot: "start-calling" };
   if (state.me.role !== "owner")
@@ -5532,11 +5828,11 @@ function setupSteps(state: State): SetupStep[] {
   return [
     { done: Boolean(state.connection), title: "Connect your Twilio account", body: "Paste your Account SID and Auth Token here and press Validate. Both are on your Twilio Console home page; the link above the fields opens it. They're checked and stored encrypted.", target: "settings", action: "Open Settings", screen: "settings", spot: "twilio" },
     { done: Boolean(state.connection?.selectedNumber), title: "Pick the number leads will see", body: "Once Twilio is connected, your numbers are listed here. Choose the one leads see as caller ID and save it. Need a number? The link here opens your Twilio numbers.", target: "settings", action: "Open Settings", screen: "settings", spot: "number,twilio" },
-    { done: featuresOf(state).incomingCalls, title: "Turn on incoming calls", body: "Optional: open Incoming calls in Settings, then review the Twilio routing and start listening from Calls. Your server and browser need to stay online.", target: "settings", action: "Open Settings", optional: true, screen: "settings", spot: "settings-incoming" },
+    { done: featuresOf(state).incomingCalls, title: "Turn on incoming calls", body: "Optional: open Incoming calls and texts in Settings, then review the Twilio routing and start listening from Calls. Your server and browser need to stay online.", target: "settings", action: "Open Settings", optional: true, screen: "settings", spot: "settings-incoming" },
     { done: Boolean(state.connection), title: "Choose how you take calls", body: "\"In this app\" plays calls through your browser: use a headset and allow the microphone. You can switch to Zoiper or your phone here instead.", target: "settings", action: "Open Settings", screen: "settings", spot: "answer-on,twilio" },
     // Optional: whether Twilio can reach the app depends on the address it was opened at (localhost never counts),
     // so as a required step it flickered and could never tick off for good.
-    { done: Boolean(state.callbackReachable), title: "Start Open Dialer the easy way", body: "On your computer, always start with Start Open Dialer.bat. It opens Docker Desktop and the local database, builds the app, and opens the tunnel Twilio needs to reach you. Keep its window open while you call. A hosted copy needs none of this.", target: null, action: "", optional: true },
+    ...(localSetup ? [{ done: Boolean(state.callbackReachable), title: "Start Open Dialer the easy way", body: "On your computer, start with Start Open Dialer.bat. It starts the app and opens a tunnel for Twilio. Keep its window open while you call.", target: null, action: "", optional: true }] : []),
     { done: state.leads.length > 0, title: "Add your leads", body: "New campaign: name it and write the script first, then import its CSV. Match the columns; only a phone number is required. Leads → Import CSV works too.", target: "campaigns", action: "Open Campaigns", screen: "campaigns", spot: "new-campaign" },
     { done: scripts, title: "Set up each campaign", body: "Settings on a campaign card, or Campaigns → Scripts in the sidebar for every campaign's script at a glance. General: what a won deal is worth. Script: type {{name}} or ((NAME)) where lead details go, or use the Variable button. Variables: what fills each one, with real examples from your leads, and Clean with AI to make messy values sound natural.", target: "campaigns", action: "Open Campaigns", optional: true, screen: "campaigns", spot: "campaign-settings,new-campaign" },
     { done: Boolean(state.settings?.fields?.length), title: "Add custom fields", body: "Extra details your team fills in on every lead, like Territory. They show on each lead's form, in the CSV import, and as script variables.", target: "settings", action: "Open Settings", optional: true, screen: "settings", spot: "settings-fields" },
@@ -5546,6 +5842,62 @@ function setupSteps(state: State): SetupStep[] {
     { done: Boolean(state.emailReady), title: "Connect email (Resend)", body: "Needed so invites and password resets go out by email. Verify your domain in Resend, create an API key, then save the key and a sender on that domain in Settings, Email.", target: "settings", action: "Open Settings", optional: false, screen: "settings", spot: "settings-email" },
     firstCall,
   ];
+}
+
+// Settings → Email: the click-by-click Google Cloud setup for Connect Gmail. Always available (open until set up),
+// so the feature is never hidden behind missing server settings.
+function GmailSetupGuide({ configured }: { configured: boolean }) {
+  const callback = `${window.location.origin}/api/gmail/callback`;
+  const link = (href: string, label: string) => <a className="settings-link" href={href} target="_blank" rel="noreferrer">{label} <ExternalLink size={12} aria-hidden="true" /></a>;
+  return (
+    <details className="settings-help gmail-guide" open={!configured}>
+      <summary>{configured ? "How the Gmail connection was set up" : "Set up the Gmail connection (about 10 minutes, once)"}</summary>
+      <p>{configured ? "The server already has its Google settings. These steps are here for reference or to set it up again." : "The server owner does this once in Google Cloud. After that, anyone with owner access can press Connect Gmail."}</p>
+      <ol>
+        <li><b>Open Google Cloud.</b> Go to {link("https://console.cloud.google.com/", "console.cloud.google.com")} and sign in with the Google account that will own the setup.</li>
+        <li><b>Create a new project.</b> At the top left, next to the "Google Cloud" logo, click the project picker button (it shows your current project name or "Select a project"). In the window that opens, click <b>New project</b> at the top right, name it <code>Open Dialer</code>, and click <b>Create</b>. When it's ready, open the same picker again and make sure <b>Open Dialer</b> is the selected project.</li>
+        <li><b>Turn on the Gmail API.</b> In the search bar at the top, type <code>Gmail API</code>, open it, and click <b>Enable</b>.</li>
+        <li><b>Start the credentials.</b> On the Gmail API page click <b>Create credentials</b> (or go to APIs &amp; Services → Credentials → Create credentials → OAuth client ID). For "Which API are you using?" pick <b>Gmail API</b>. For "What data will you be accessing?" pick <b>User data</b>, then <b>Next</b>.</li>
+        <li><b>Fill in the project configuration.</b> Google sends you to the Google Auth Platform to set up branding first:
+          <ul>
+            <li><b>App information:</b> app name <code>Open Dialer</code>, and your email as the support email. Next.</li>
+            <li><b>Audience:</b> choose <b>External</b>. Next.</li>
+            <li><b>Contact information:</b> your email. Next.</li>
+            <li><b>Finish:</b> tick "I agree to the Google API Services: User Data Policy", click <b>Continue</b>, then <b>Create</b>.</li>
+          </ul>
+        </li>
+        <li><b>Add the two Gmail permissions.</b> In the left menu open <b>Data Access</b> → <b>Add or remove scopes</b>. Add <code>https://www.googleapis.com/auth/gmail.send</code> (send email as you) and <code>https://www.googleapis.com/auth/gmail.readonly</code> (read the lead's replies into Unibox). Click <b>Update</b>, then <b>Save</b>.</li>
+        <li><b>Add yourself as a test user.</b> Still in Google Auth Platform (to get back: <b>APIs &amp; Services</b> → <b>OAuth consent screen</b>, or search "Google Auth Platform"), open <b>Audience</b> in the left menu. Leave the app in <b>Testing</b> (don't click Publish app). Scroll to <b>Test users</b>, click <b>+ Add users</b>, type the exact Gmail address you'll connect, and click <b>Save</b>. Skip this and Google shows "Access blocked: Open Dialer has not completed the Google verification process" (Error 403: access_denied).</li>
+        <li><b>Create the OAuth client.</b> In the left menu open <b>Clients</b> → <b>Create client</b>. Application type: <b>Web application</b>. Name: <code>Open Dialer</code>. Under <b>Authorized redirect URIs</b> click <b>Add URI</b> and paste exactly <code>{callback}</code>. Click <b>Create</b>.</li>
+        <li><b>Copy the keys.</b> Google shows a <b>Client ID</b> and <b>Client secret</b>. Copy both now (or download the JSON); the secret may only be shown once.</li>
+        <li><b>Give them to Open Dialer.</b> Add these lines to the <code>.env</code> file in the Open Dialer folder (or the server's environment settings when hosted):
+          <pre>{`GMAIL_CLIENT_ID=your client ID\nGMAIL_CLIENT_SECRET=your client secret\nGMAIL_REDIRECT_URI=${callback}`}</pre>
+        </li>
+        <li><b>Restart Open Dialer</b> so it reads the new settings, then come back here and press <b>Connect Gmail</b>.</li>
+        <li><b>Allow access.</b> Pick the Gmail account you added as a test user. Google warns "Google hasn't verified this app": click <b>Continue</b>. Tick both permissions (send email, and read email so replies reach Unibox) and click <b>Continue</b>. You land back here with the Gmail tab marked <b>Connected</b>, and the email window's From line becomes a dropdown of your Gmail send-as addresses.</li>
+      </ol>
+      <p><b>"Access blocked" or Error 403?</b> The Gmail address isn't in <b>Audience → Test users</b> yet (or was added a moment ago: wait a minute and press Connect Gmail again).</p>
+      <p><b>Good to know:</b> in Testing, Google may ask you to reconnect every 7 days. The redirect address must match exactly, including <code>http</code>/<code>https</code> and the port; a hosted app needs a stable HTTPS address. Publishing the app for anyone to use may need Google verification and a security review.</p>
+    </details>
+  );
+}
+
+// Settings → Email → Resend: the steps to get a verified domain and an API key.
+function ResendSetupGuide({ saved }: { saved: boolean }) {
+  const link = (href: string, label: string) => <a className="settings-link" href={href} target="_blank" rel="noreferrer">{label} <ExternalLink size={12} aria-hidden="true" /></a>;
+  return (
+    <details className="settings-help gmail-guide" open={!saved}>
+      <summary>{saved ? "How Resend was set up" : "Set up Resend (about 10 minutes, once)"}</summary>
+      <ol>
+        <li><b>Create a Resend account</b> at {link("https://resend.com/signup", "resend.com")} and sign in.</li>
+        <li><b>Add your domain.</b> Open {link("https://resend.com/domains", "Domains")} → <b>Add domain</b>, type the domain you send from (for example <code>yourcompany.com</code>), and click <b>Add</b>.</li>
+        <li><b>Verify it.</b> Resend lists a few DNS records (TXT and MX). Add each one at your domain provider (GoDaddy, Namecheap, Cloudflare…) exactly as shown, then click <b>Verify DNS records</b> in Resend. It can take a few minutes; wait until the domain shows <b>Verified</b>.</li>
+        <li><b>Create an API key.</b> Open {link("https://resend.com/api-keys", "API Keys")} → <b>Create API key</b>. Name it <code>Open Dialer</code>, permission <b>Sending access</b>, then <b>Add</b>. Copy the key (it starts with <code>re_</code>); Resend only shows it once.</li>
+        <li><b>Save it below.</b> Paste the key, set <b>Send from</b> to an address on that verified domain (for example <code>Sam &lt;sam@yourcompany.com&gt;</code>), and click <b>Save</b>.</li>
+        <li><b>Check it.</b> Click <b>Send me a test email</b> and look for it in your inbox (and spam, the first time).</li>
+      </ol>
+    </details>
+  );
 }
 
 // Settings → Roadmap: what's coming, from src/roadmap.ts.
@@ -5571,32 +5923,54 @@ function Roadmap() {
 }
 
 // The checklist (Settings → Setup): what's done, plus the guided tour, from the start or from any step.
-function SetupChecklist({ state, onTour }: { state: State; onTour: (step: number) => void }) {
-  const [local, setLocal] = useState(() => { try { return localStorage.getItem("open-dialer-local-setup") === "yes"; } catch { return false; } });
-  const steps = setupSteps(state);
+function SetupChecklist({ state, onTour, local, onLocal }: { state: State; onTour: (step: number) => void; local: boolean; onLocal: (local: boolean) => void }) {
+  const steps = setupSteps(state, local);
   const required = steps.filter((step) => !step.optional);
   const done = required.filter((step) => step.done).length;
   return (
     <section className="settings-panel setup-guide">
-      <span className="panel-kicker">Getting started</span>
-      <h2>Setup</h2>
-      <p>{done === required.length ? "Everything you need is set up. Take the tour any time for a refresher." : `${done} of ${required.length} done. Each step ticks itself off once it's finished.`}</p>
-      <label className="setup-local"><input type="checkbox" checked={local} onChange={(event) => { setLocal(event.target.checked); try { localStorage.setItem("open-dialer-local-setup", event.target.checked ? "yes" : "no"); } catch { /* private mode */ } }} /> I'm running this locally</label>
-      {local && <p className="setup-local__note">When your computer or tunnel is off, Open Dialer cannot receive calls or record missed calls. A separately hosted Twilio Function can keep sending Discord alerts and can be configured to forward calls or take voicemail. That fallback is not set up by Open Dialer yet. Discord alerts do not carry live call audio.</p>}
-      <div className="dash-progress setup-guide__progress"><span><i style={{ width: `${Math.round((done / required.length) * 100)}%` }} /></span></div>
-      <button type="button" className="primary-button setup-guide__tour" onClick={() => onTour(Math.max(0, steps.findIndex((step) => !step.done)))}><Play size={16} aria-hidden="true" /> {done === required.length ? "Take the tour" : "Continue with the tour"}</button>
-      <ol className="setup-steps">
-        {steps.map((step, index) => (
-          <li key={step.title} className={step.done ? "is-done" : undefined}>
-            <span className="setup-steps__mark" aria-hidden="true">{step.done ? <Check size={14} /> : index + 1}</span>
-            <div>
-              <b>{step.title}{step.optional && <em className="setup-steps__optional">Optional</em>}<span className="sr-only">{step.done ? " (done)" : " (to do)"}</span></b>
-              <small>{step.body}</small>
-            </div>
-            <button type="button" className="quiet-button" onClick={() => onTour(index)}>Show me</button>
-          </li>
-        ))}
-      </ol>
+      <header className="setup-hero">
+        <div>
+          <span className="panel-kicker">Getting started</span>
+          <h2>Setup</h2>
+          <p>{done === required.length ? "Everything you need is set up. Take the tour any time for a refresher." : "Each step ticks itself off once it's finished."}</p>
+          <button type="button" className="primary-button setup-guide__tour" onClick={() => onTour(Math.max(0, steps.findIndex((step) => !step.done)))}><Play size={16} aria-hidden="true" /> {done === required.length ? "Take the tour" : "Continue with the tour"}</button>
+        </div>
+        <div className="setup-ring" style={{ "--pct": `${Math.round((done / required.length) * 100)}%` } as CSSProperties} role="img" aria-label={`${done} of ${required.length} required steps done`}>
+          <b>{done}/{required.length}</b><small>required</small>
+        </div>
+      </header>
+      <label className="setup-local">
+        <input type="checkbox" checked={local} onChange={(event) => onLocal(event.target.checked)} />
+        <span><b>I'm running Open Dialer on this computer</b><small>Leave it unchecked if Open Dialer runs on a server. Saved in this browser; it changes the steps below.</small></span>
+      </label>
+      {local && (
+        <details className="setup-local__more">
+          <summary>What happens when my computer is off?</summary>
+          <p>When your computer or tunnel is off, Open Dialer cannot receive calls or record missed calls. A separately hosted Twilio Function can keep sending Discord alerts and can be configured to forward calls or take voicemail. That fallback is not set up by Open Dialer yet. Discord alerts do not carry live call audio.</p>
+        </details>
+      )}
+      {([["Required", false], ["Optional", true]] as const).map(([label, optional]) => {
+        const group = steps.map((step, index) => ({ step, index })).filter(({ step }) => Boolean(step.optional) === optional);
+        if (!group.length) return null;
+        return (
+          <section key={label} className="setup-group" aria-label={`${label} steps`}>
+            <h3>{label}<span>{group.filter(({ step }) => step.done).length} of {group.length} done</span></h3>
+            <ol className="setup-steps">
+              {group.map(({ step, index }, position) => (
+                <li key={step.title} className={step.done ? "is-done" : undefined}>
+                  <span className="setup-steps__mark" aria-hidden="true">{step.done ? <Check size={14} /> : position + 1}</span>
+                  <div>
+                    <b>{step.title}<span className="sr-only">{step.done ? " (done)" : " (to do)"}</span></b>
+                    {!step.done && <small>{step.body}</small>}
+                  </div>
+                  <button type="button" className="quiet-button" onClick={() => onTour(index)}>Show me <ArrowRight size={14} aria-hidden="true" /></button>
+                </li>
+              ))}
+            </ol>
+          </section>
+        );
+      })}
     </section>
   );
 }
@@ -5672,6 +6046,95 @@ function SetupTour({ steps, start, onScreen, onClose }: { steps: SetupStep[]; st
   );
 }
 
+function AudioSettings() {
+  const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
+  const [mic, setMic] = useState(() => { try { return localStorage.getItem("open-dialer-mic") || "default"; } catch { return "default"; } });
+  const [speaker, setSpeaker] = useState(() => { try { return localStorage.getItem("open-dialer-speaker") || "default"; } catch { return "default"; } });
+  const [testing, setTesting] = useState(false);
+  const [level, setLevel] = useState(0);
+  const [testingDevice, setTestingDevice] = useState("");
+  const [error, setError] = useState("");
+  const supportsOutput = typeof HTMLMediaElement.prototype.setSinkId === "function";
+  useEffect(() => {
+    const refresh = () => { void navigator.mediaDevices?.enumerateDevices().then(setDevices).catch(() => setError("Could not list audio devices.")); };
+    refresh();
+    navigator.mediaDevices?.addEventListener("devicechange", refresh);
+    return () => navigator.mediaDevices?.removeEventListener("devicechange", refresh);
+  }, []);
+  useEffect(() => {
+    if (!testing) return;
+    let stopped = false;
+    let stream: MediaStream | undefined;
+    let context: AudioContext | undefined;
+    let frame = 0;
+    void (async () => {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: { deviceId: { exact: mic } } });
+        if (stopped) { stream.getTracks().forEach((track) => track.stop()); return; }
+        const listed = await navigator.mediaDevices.enumerateDevices();
+        if (stopped) { stream.getTracks().forEach((track) => track.stop()); return; }
+        setDevices(listed);
+        setTestingDevice(stream.getAudioTracks()[0]?.label || "Selected microphone");
+        context = new AudioContext();
+        const analyser = context.createAnalyser();
+        analyser.fftSize = 256;
+        context.createMediaStreamSource(stream).connect(analyser);
+        const samples = new Uint8Array(analyser.fftSize);
+        const measure = () => {
+          analyser.getByteTimeDomainData(samples);
+          const rms = Math.sqrt(samples.reduce((sum, value) => sum + ((value - 128) / 128) ** 2, 0) / samples.length);
+          setLevel(Math.min(1, rms * 5));
+          frame = requestAnimationFrame(measure);
+        };
+        measure();
+      } catch {
+        if (!stopped) { setError("Could not use that microphone. Check browser permission and device connection."); setTesting(false); }
+      }
+    })();
+    return () => { stopped = true; cancelAnimationFrame(frame); stream?.getTracks().forEach((track) => track.stop()); void context?.close(); setLevel(0); setTestingDevice(""); };
+  }, [testing, mic]);
+  const choose = async (kind: "mic" | "speaker", id: string) => {
+    setError("");
+    try {
+      if (kind === "mic") { if (id === "default") await phoneDevice?.audio?.unsetInputDevice(); else await phoneDevice?.audio?.setInputDevice(id); setMic(id); }
+      else { await phoneDevice?.audio?.speakerDevices.set(id); setSpeaker(id); }
+      try { localStorage.setItem(`open-dialer-${kind}`, id); } catch { /* private mode */ }
+    } catch { setError(`Could not select that ${kind === "mic" ? "microphone" : "speaker"}. Check its connection and try again.`); }
+  };
+  const testSpeaker = async () => {
+    setError("");
+    const context = new AudioContext();
+    const oscillator = context.createOscillator();
+    const gain = context.createGain();
+    const destination = context.createMediaStreamDestination();
+    const audio = new Audio();
+    oscillator.frequency.value = 440;
+    gain.gain.value = 0.15;
+    oscillator.connect(gain).connect(destination);
+    audio.srcObject = destination.stream;
+    try {
+      if (supportsOutput) await audio.setSinkId(speaker);
+      await audio.play();
+      oscillator.start();
+      oscillator.stop(context.currentTime + 0.6);
+      oscillator.onended = () => { audio.pause(); destination.stream.getTracks().forEach((track) => track.stop()); void context.close(); };
+    } catch { destination.stream.getTracks().forEach((track) => track.stop()); void context.close(); setError("Could not play the test sound. Check your speaker and browser permissions."); }
+  };
+  const inputs = devices.filter((device) => device.kind === "audioinput" && device.deviceId !== "communications" && device.deviceId !== "default");
+  const outputs = devices.filter((device) => device.kind === "audiooutput" && device.deviceId !== "communications" && device.deviceId !== "default");
+  return <section className="settings-panel audio-settings">
+    <h2>Audio</h2>
+    <p>Choose the microphone and speaker for calls in this browser. Test them without making a call.</p>
+    <label>Microphone<select value={mic} onChange={(event) => void choose("mic", event.target.value)}><option value="default">System default</option>{mic !== "default" && !inputs.some((device) => device.deviceId === mic) && <option value={mic}>Selected microphone unavailable</option>}{inputs.map((device, index) => <option key={device.deviceId} value={device.deviceId}>{device.label || `Microphone ${index + 1}`}</option>)}</select></label>
+    <button className="quiet-button" type="button" onClick={() => { setError(""); setTesting(!testing); }}>{testing ? "Stop microphone test" : "Test microphone"}</button>
+    {testing && <div><p>{testingDevice ? `Testing: ${testingDevice}. Speak into your microphone; the level moves when sound is detected.` : "Opening the selected microphone…"}</p><meter min="0" max="1" value={level} aria-label="Microphone input level" /></div>}
+    <label>Speaker<select value={speaker} disabled={!supportsOutput} onChange={(event) => void choose("speaker", event.target.value)}><option value="default">System default</option>{outputs.map((device, index) => <option key={device.deviceId} value={device.deviceId}>{device.label || `Speaker ${index + 1}`}</option>)}</select></label>
+    {!supportsOutput && <p>Speaker selection is unavailable in this browser. Calls use your system default.</p>}
+    <button className="quiet-button" type="button" onClick={() => void testSpeaker()}>Test speaker</button>
+    {error && <p role="alert">{error}</p>}
+  </section>;
+}
+
 function Settings({
   me,
   workspace,
@@ -5690,7 +6153,9 @@ function Settings({
   onNotice,
   initialPage,
   onTour,
-  lightMode,
+  localSetup,
+  onLocalSetup,
+  appearance,
   onTheme,
   onOpenLead,
   incomingActive,
@@ -5698,8 +6163,10 @@ function Settings({
 }: {
   initialPage?: SettingsPage;
   onTour: (step: number) => void;
-  lightMode: boolean;
-  onTheme: (light: boolean) => void;
+  localSetup: boolean;
+  onLocalSetup: (local: boolean) => void;
+  appearance: Appearance;
+  onTheme: (appearance: Appearance) => void;
   onOpenLead: (id: string) => void;
   incomingActive: boolean;
   onOpenCalls: () => void;
@@ -5810,13 +6277,13 @@ function Settings({
     general: [
       { title: "Getting started", items: [{ id: "setup", label: "Setup", icon: BadgeCheck }, { id: "roadmap", label: "Roadmap", icon: Workflow }] },
       { title: "Costs", items: [{ id: "costs", label: "Features & costs", icon: ChartColumn }] },
-      { title: "Calling", items: [{ id: "numbers", label: "Phone numbers", icon: Phone }, { id: "incoming", label: "Incoming calls", icon: Phone }, { id: "booking", label: "Booking link", icon: CalendarPlus }] },
+      { title: "Calling", items: [{ id: "audio", label: "Audio", icon: Volume2 }, { id: "numbers", label: "Phone numbers", icon: Phone }, { id: "incoming", label: "Incoming calls and texts", icon: Phone }, { id: "booking", label: "Booking link", icon: CalendarPlus }] },
       { title: "Integrations", items: [{ id: "ai", label: "AI", icon: Sparkles }, { id: "email", label: "Email", icon: Mail }] },
       { title: "Workspace", items: [{ id: "team", label: "Team", icon: Users }, { id: "fields", label: "Custom fields", icon: SlidersHorizontal }, { id: "logs", label: "Logs", icon: ClipboardList }, ...(me.admin ? [{ id: "companies" as const, label: "Companies", icon: Building2 }] : [])] },
     ],
     account: [
       ...(owner ? [] : [{ title: "Getting started", items: [{ id: "setup" as const, label: "Setup", icon: BadgeCheck }, { id: "roadmap" as const, label: "Roadmap", icon: Workflow }] }]),
-      { title: "Account", items: [{ id: "profile", label: "Profile", icon: UserRound }, { id: "appearance", label: "Appearance", icon: lightMode ? Sun : Moon }, ...(owner ? [] : [{ id: "logs" as const, label: "Logs", icon: ClipboardList }]), { id: "privacy", label: "Privacy", icon: ShieldCheck }, { id: "about", label: "About", icon: BadgeCheck }] },
+      { title: "Account", items: [...(owner ? [] : [{ id: "audio" as const, label: "Audio", icon: Volume2 }]), { id: "profile", label: "Profile", icon: UserRound }, { id: "appearance", label: "Appearance", icon: appearance === "dark" ? Moon : Sun }, ...(owner ? [] : [{ id: "logs" as const, label: "Logs", icon: ClipboardList }]), { id: "privacy", label: "Privacy", icon: ShieldCheck }, { id: "about", label: "About", icon: BadgeCheck }] },
     ],
   };
   return (
@@ -5840,14 +6307,20 @@ function Settings({
           ))}
         </aside>
         <div className="settings-content">
-        {page === "setup" ? <SetupChecklist state={fullState} onTour={onTour} /> : page === "incoming" ? <IncomingSettings state={fullState} onRefresh={onRefresh} onNotice={onNotice} incomingActive={incomingActive} onOpenCalls={onOpenCalls} /> : page === "roadmap" ? <Roadmap /> : page === "appearance" ? (
-          <section className="settings-panel">
+        {page === "audio" ? <AudioSettings /> : page === "setup" ? <SetupChecklist state={fullState} onTour={onTour} local={localSetup} onLocal={onLocalSetup} /> : page === "incoming" ? <IncomingSettings state={fullState} onRefresh={onRefresh} onNotice={onNotice} incomingActive={incomingActive} onOpenCalls={onOpenCalls} localSetup={localSetup} /> : page === "roadmap" ? <Roadmap /> : page === "appearance" ? (
+          <section className="settings-panel appearance-page">
             <span className="panel-kicker">Account</span>
             <h2>Appearance</h2>
-            <p>How Open Dialer looks on this device.</p>
-            <div className="call-list__views theme-choice" role="radiogroup" aria-label="Theme">
-              {([[false, "Dark", Moon], [true, "Light", Sun]] as const).map(([light, label, Icon]) => (
-                <button key={label} type="button" role="radio" aria-checked={lightMode === light} className={lightMode === light ? "is-active" : ""} onClick={() => onTheme(light)}><Icon size={16} aria-hidden="true" /> {label}</button>
+            <p>How Open Dialer looks on this device. The theme button at the bottom of the sidebar switches too.</p>
+            <div className="appearance-grid" role="radiogroup" aria-label="Theme">
+              {themes.map(({ value, label, icon: Icon, shot, note }) => (
+                <button key={value} type="button" role="radio" aria-checked={appearance === value} className={`appearance-card${appearance === value ? " is-active" : ""}`} onClick={() => onTheme(value)}>
+                  <img src={shot} alt={`Open Dialer in the ${label} theme`} loading="lazy" />
+                  <span className="appearance-card__body">
+                    <b><Icon size={16} aria-hidden="true" /> {label}{appearance === value && <em><Check size={13} aria-hidden="true" /> In use</em>}</b>
+                    <small>{note}</small>
+                  </span>
+                </button>
               ))}
             </div>
           </section>
@@ -6069,9 +6542,9 @@ function ScriptVariablesList({ settings, leads }: { settings: Record<string, Cam
 const aiModels: Record<string, string> = { groq: "openai/gpt-oss-20b", openrouter: "google/gemma-4-26b-a4b-it:free" };
 // ---- Settings → Features & costs ----
 type Features = { transcription: boolean; captions: boolean; saveTranscripts: boolean; ai: boolean; email: boolean; sms: boolean; incomingCalls: boolean };
-const featureDefaults: Features = { transcription: false, captions: true, saveTranscripts: true, ai: true, email: true, sms: true, incomingCalls: false };
+const featureDefaults: Features = { transcription: false, captions: true, saveTranscripts: true, ai: true, email: true, sms: true, incomingCalls: true };
 const featuresOf = (state: State) => ({ ...featureDefaults, ...(state.settings?.features || {}) });
-function IncomingSettings({ state, onRefresh, onNotice, incomingActive, onOpenCalls }: { state: State; onRefresh: () => Promise<unknown>; onNotice: (message: string) => void; incomingActive: boolean; onOpenCalls: () => void }) {
+function IncomingSettings({ state, onRefresh, onNotice, incomingActive, onOpenCalls, localSetup }: { state: State; onRefresh: () => Promise<unknown>; onNotice: (message: string) => void; incomingActive: boolean; onOpenCalls: () => void; localSetup: boolean }) {
   const [busy, setBusy] = useState(false);
   const enabled = featuresOf(state).incomingCalls;
   const change = async (next: boolean) => {
@@ -6083,10 +6556,10 @@ function IncomingSettings({ state, onRefresh, onNotice, incomingActive, onOpenCa
     } catch (error) { onNotice(error instanceof Error ? error.message : "Could not update incoming calls."); }
     finally { setBusy(false); }
   };
-  return <section className="settings-panel"><span className="panel-kicker">Calling</span><h2>Incoming calls</h2><p>Receive calls in this browser and see incoming and missed calls in Calls. This is off until you turn it on.</p>
+  return <section className="settings-panel"><span className="panel-kicker">Calling</span><h2>Incoming calls and texts</h2><p>Receive calls in this browser and texts in Unibox. See incoming and missed calls in Calls.</p>
     <div className="incoming-preference"><div><b>Allow incoming calls</b><p>Your Open Dialer server and its public connection must stay online. Keep this browser open and listening to answer.</p></div><FeatureSwitch label="Allow incoming calls" checked={enabled} disabled={busy || incomingActive} onChange={(next) => void change(next)} /></div>
-    {enabled && <><IncomingSetup /><button type="button" className="primary-button" onClick={onOpenCalls}>Go to Calls</button></>}
-    <div className="incoming-preference"><div><b>Unibox · Coming soon</b><p>Receiving Google email and Twilio messages in Unibox is not connected yet.</p></div></div>
+    <IncomingSetup localSetup={localSetup} />{enabled && <button type="button" className="primary-button" onClick={onOpenCalls}>Go to Calls</button>}
+    <div className="incoming-preference"><div><b>Incoming text messages</b><p>Configure the message webhook above to receive SMS in Unibox. Email receiving is not connected yet.</p></div></div>
   </section>;
 }
 // Twilio bills each call leg by the started minute.
@@ -6206,8 +6679,9 @@ function CostsSettings({ state, onOpen, onRefresh, onNotice }: { state: State; o
 }
 
 // ---- Settings → Email ----
-function EmailSettings({ email, onRefresh, onNotice }: { email: State["email"]; onRefresh: () => Promise<unknown>; onNotice: (message: string) => void }) {
+function EmailSettings({ email, gmail, gmailConfigured, onRefresh, onNotice }: { email: State["email"]; gmail: State["gmail"]; gmailConfigured: boolean; onRefresh: () => Promise<unknown>; onNotice: (message: string) => void }) {
   const [key, setKey] = useState("");
+  const [tab, setTab] = useState<"gmail" | "resend" | "outlook">(!gmail && (email?.saved || email?.envFallback) ? "resend" : "gmail");
   const [from, setFrom] = useState(email?.from || "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -6228,10 +6702,23 @@ function EmailSettings({ email, onRefresh, onNotice }: { email: State["email"]; 
     <section className="settings-panel">
       <span className="panel-kicker">Integrations</span>
       <h2>Email</h2>
-      <p>Invites and password resets go out through your own Resend account, from your own domain. <PriceTag text="Free to start" free /> {prices.resend.free}.</p>
-      <p className="settings-help">Add and verify your domain in Resend, then create an API key. <a className="settings-link" href="https://resend.com/domains" target="_blank" rel="noreferrer">Resend domains <ExternalLink size={12} aria-hidden="true" /></a> <a className="settings-link" href="https://resend.com/api-keys" target="_blank" rel="noreferrer">Resend API keys <ExternalLink size={12} aria-hidden="true" /></a></p>
+      {error && <p className="form-error" role="alert">{error}</p>}
+      {/* One tab per provider, so each setup reads on its own instead of one long page. */}
+      <div className="call-list__views email-tabs" role="tablist" aria-label="Email provider">
+        {([["gmail", "Gmail", gmail ? "Connected" : ""], ["resend", "Resend", email?.saved || email?.envFallback ? "Saved" : ""], ["outlook", "Outlook", "Soon"]] as const).map(([id, label, badge]) => (
+          <button key={id} type="button" role="tab" aria-selected={tab === id} className={tab === id ? "is-active" : ""} onClick={() => setTab(id)}>{label}{badge && <em className={`email-tabs__badge${badge === "Soon" ? " is-soon" : ""}`}>{badge}</em>}</button>
+        ))}
+      </div>
+      {tab === "gmail" && <div className="email-tab" role="tabpanel">
+        <p>Connect Gmail to send lead emails from the account or an available send-as address. Everyone in this workspace can use the connected sender. Google will ask for permission to send and read email so replies to Open Dialer threads can appear in Unibox.</p>
+      {gmail ? <div className="settings-form"><p>Connected: {gmail.address}</p><label>Default sending address<select value={gmail.from} disabled={busy} onChange={(event) => void run(() => api("/api/gmail/sender", { method: "POST", body: JSON.stringify({ from: event.target.value }) }), "Gmail sender updated.")}>{gmail.aliases.map((alias) => <option key={alias.email} value={alias.email}>{alias.email}</option>)}</select></label><div className="settings-form-actions"><button type="button" className="quiet-button" disabled={busy} onClick={() => void run(() => api("/api/gmail/connection", { method: "DELETE" }), "Gmail disconnected.")}>Disconnect Gmail</button><button type="button" className="quiet-button" disabled={busy} onClick={() => void run(async () => { const result = await api<{ url: string }>("/api/gmail/start", { method: "POST" }); window.location.assign(result.url); }, "")}>Refresh addresses</button></div></div> : <div><button type="button" className="quiet-button" disabled={busy || !gmailConfigured} onClick={() => void run(async () => { const result = await api<{ url: string }>("/api/gmail/start", { method: "POST" }); window.location.assign(result.url); }, "")}>Connect Gmail</button><GmailSetupGuide configured={gmailConfigured} /></div>}
+      </div>}
+      {tab === "resend" && <div className="email-tab" role="tabpanel">
+        <p>Invites and password resets go out through your own Resend account, from your own domain. Lead emails use it too when Gmail isn't connected. <PriceTag text="Free to start" free /> {prices.resend.free}.</p>
+        {/* Resend has one sender at a time: the server's .env one, unless this workspace saves its own here. */}
+        {email?.envFallback && <p className="email-tab__status">{email.saved ? <><b>Using this workspace's own Resend key.</b> It replaces the sender in the server's .env file. Remove it to go back to that one.</> : <><b>Already set up from the server's .env file.</b> Emails go out from the sender there. Save a key below only if this workspace should send from its own domain instead; it replaces the .env sender, it doesn't add a second one.</>}</p>}
+        <ResendSetupGuide saved={Boolean(email?.saved || email?.envFallback)} />
       <form className="settings-form" onSubmit={(event) => { event.preventDefault(); void run(() => api("/api/email/settings", { method: "PUT", body: JSON.stringify({ key, from }) }).then(() => setKey("")), "Email sender saved."); }}>
-        {error && <p className="form-error" role="alert">{error}</p>}
         <label>Resend API key<input type="password" value={key} onChange={(event) => setKey(event.target.value)} placeholder={email?.hint ? `Saved: ${email.hint}. Paste a new one to replace it` : "re_…"} autoComplete="off" spellCheck={false} /></label>
         <label>Send from<input value={from} onChange={(event) => setFrom(event.target.value)} placeholder="Bayu <bayu@yourdomain.com>" autoComplete="off" spellCheck={false} required /><small>An address on the domain you verified in Resend.</small></label>
         <div className="settings-form-actions">
@@ -6239,8 +6726,13 @@ function EmailSettings({ email, onRefresh, onNotice }: { email: State["email"]; 
           {(email?.saved || email?.envFallback) && <button type="button" className="quiet-button" disabled={busy} onClick={() => void run(async () => { const result = await api<{ sentTo: string }>("/api/email/test", { method: "POST" }); onNotice(`Test email sent to ${result.sentTo}.`); }, "Test email sent.")}>Send me a test email</button>}
           {email?.saved && <button type="button" className="quiet-button" disabled={busy} onClick={() => void run(() => api("/api/email/settings", { method: "DELETE" }), "Email key removed.")}>Remove key</button>}
         </div>
-        {!email?.saved && email?.envFallback && <small>Using the sender from the server's .env file. A key saved here replaces it for this company.</small>}
       </form>
+      </div>}
+      {tab === "outlook" && <div className="email-tab" role="tabpanel">
+        <p>Send lead emails from an Outlook or Microsoft 365 mailbox, with replies in Unibox, the same way Gmail works today.</p>
+        <button type="button" className="quiet-button" disabled title="Outlook isn't available yet">Connect Outlook</button>
+        <p className="email-tab__soon">Coming soon. Until then, use Gmail or Resend.</p>
+      </div>}
     </section>
   );
 }
@@ -6507,7 +6999,7 @@ function SettingsPanel({
   }
   if (page === "ai") return <AiSettings ai={ai} onRefresh={onRefresh} onNotice={onNotice} />;
   if (page === "costs") return <CostsSettings state={fullState} onOpen={onOpen} onRefresh={onRefresh} onNotice={onNotice} />;
-  if (page === "email") return <EmailSettings email={fullState.email} onRefresh={onRefresh} onNotice={onNotice} />;
+  if (page === "email") return <EmailSettings email={fullState.email} gmail={fullState.gmail} gmailConfigured={Boolean(fullState.gmailConfigured)} onRefresh={onRefresh} onNotice={onNotice} />;
   if (page === "team") return <TeamSettings me={me} workspace={workspace} team={team} emailReady={emailReady} onRefresh={onRefresh} onNotice={onNotice} />;
   if (page === "companies") return <CompaniesSettings companies={companies} emailReady={emailReady} onRefresh={onRefresh} onNotice={onNotice} />;
   if (page === "fields") {

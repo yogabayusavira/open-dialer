@@ -7,16 +7,16 @@
 
 **An outbound calling CRM you run yourself.**
 
-[![Release](https://shieldcn.dev/github/release/yogabayusavira/open-dialer.svg?variant=branded&mode=dark&v=0.1.2)](https://github.com/yogabayusavira/open-dialer/releases/latest)
+[![Release](https://shieldcn.dev/badge/Release-1.0.2-f59e0b.svg?mode=dark)](https://github.com/yogabayusavira/open-dialer/releases/tag/v1.0.2)
 [![Installer build](https://shieldcn.dev/github/ci/yogabayusavira/open-dialer.svg?workflow=installer.yml&mode=dark)](https://github.com/yogabayusavira/open-dialer/actions/workflows/installer.yml)
 [![License](https://shieldcn.dev/github/license/yogabayusavira/open-dialer.svg?mode=dark)](NOTICE.md)
 <br>
-[![Windows installer](https://shieldcn.dev/badge/Windows-installer-0078D6.svg?logo=windows&mode=dark)](https://github.com/yogabayusavira/open-dialer/releases/latest)
+[![Windows installer](https://shieldcn.dev/badge/Windows-installer-0078D6.svg?logo=windows&mode=dark)](https://github.com/yogabayusavira/open-dialer/releases/tag/v1.0.2)
 [![Node.js 22+](https://shieldcn.dev/badge/Node.js-22%2B-339933.svg?logo=nodedotjs&mode=dark)](https://nodejs.org)
 [![PostgreSQL 17](https://shieldcn.dev/badge/PostgreSQL-17-4169E1.svg?logo=postgresql&mode=dark)](https://www.postgresql.org)
 [![Twilio Voice](https://shieldcn.dev/badge/Twilio-Voice-F22F46.svg?logo=twilio&mode=dark)](https://www.twilio.com/voice)
 
-[Download for Windows](https://github.com/yogabayusavira/open-dialer/releases/latest) · [Deploy on a server](#deploy-on-a-server) · [Install with an AI agent](#install-it-with-an-ai-agent)
+[Download for Windows](https://github.com/yogabayusavira/open-dialer/releases/tag/v1.0.2) · [Deploy on a server](#deploy-on-a-server) · [Install with an AI agent](#install-it-with-an-ai-agent)
 
 </div>
 
@@ -37,21 +37,27 @@ Settings and can be switched off. Run it on your own computer or on a server.
 - **Voicemail drop:** record once, drop at the beep, pick a recording per lead.
 - **Leads and pipeline:** CSV import with column mapping, stages, follow-ups and tasks, do-not-call list, call history
   with export.
-- **Automations:** triggers like a call outcome, finished transcript or answered qualifiers, then steps such as wait,
+- **Automations:** triggers like a received text from a matched lead, call outcome, finished transcript or answered qualifiers, then steps such as wait,
   send email, send text, Ask AI, move stage and follow up. Branch on individual qualifier answers or whether all were met.
+- **Unibox:** send texts to leads and reply to conversations, with incoming, outgoing and automation-sent texts grouped by contact.
+  Incoming email and media attachments are not available yet.
 - **Live transcription (optional):** captions during a call and transcripts afterwards, through Twilio. Nothing is
   recorded.
 - **Teams:** invite-only accounts, owners and callers, several companies on one install.
 
-Incoming calls are optional and off by default. An owner can enable them in Settings → Incoming calls,
-review the webhook instructions, and select Listen for calls on the Calls page. The server and its public HTTPS
-address must be reachable by Twilio, and the browser must stay open and listening. A temporary tunnel address can
-change after a restart. Incoming and missed calls are recorded only while the server receives Twilio's requests.
+Incoming calls are enabled by default for new settings; an owner can switch them off in Settings → Incoming calls and texts.
+In the current source version, choose **Connect calls and texts** there to configure Twilio's incoming webhooks.
+Open Dialer then updates them when its public address changes, provided routing has not been changed elsewhere.
+The 1.0.2 installer still requires manual webhook setup. The server and its public HTTPS address must be
+reachable by Twilio; keep the owner's browser open and listening to answer calls.
+Browsers may require interaction before they can play an incoming call's ringtone.
 
 Changing a Twilio number's incoming voice webhook replaces its existing voice routing; review any existing Function
 and plan a fallback first. A separately hosted Twilio Function can alert Discord or forward calls when the primary
 webhook is unavailable, but Open Dialer does not configure or sync that fallback. A webhook fallback alone does
-not cover a browser that fails to answer while the server is online. Unibox receiving is not implemented yet.
+not cover a browser that fails to answer while the server is online. Incoming SMS is stored only when the server
+receives Twilio's webhook; email receiving is not implemented yet. A Twilio Messaging Service may have its own
+incoming message routing that needs separate configuration.
 
 ## Screenshots
 
@@ -89,6 +95,32 @@ not cover a browser that fails to answer while the server is online. Unibox rece
 | **cloudflared** (not needed on a server) | A tunnel so Twilio can reach your computer | https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/ |
 | **A Twilio account** with a voice-capable number | Placing calls | https://www.twilio.com/try-twilio |
 | A **Resend** account and **your own domain** | Emails team invites and password resets, sent from your domain (you verify the domain in Resend) | https://resend.com |
+
+### Connecting Gmail for lead email
+
+Gmail is optional. The server owner sets it up once in Google Cloud (about 10 minutes); the same steps are in the app under Settings → Email → Gmail.
+
+1. Go to [console.cloud.google.com](https://console.cloud.google.com/) and sign in.
+2. **Create a new project:** at the top left, next to the "Google Cloud" logo, click the project picker button (it shows the current project or "Select a project"). Click **New project**, name it `Open Dialer`, click **Create**, then pick it in the same picker so it is the selected project.
+3. **Enable the Gmail API:** search `Gmail API` in the top search bar, open it, click **Enable**.
+4. **Start the credentials:** click **Create credentials** on the Gmail API page. "Which API are you using?" → **Gmail API**; "What data will you be accessing?" → **User data**; **Next**.
+5. **Project configuration** (Google Auth Platform): App information (name `Open Dialer`, your support email) → Audience **External** → Contact information (your email) → Finish: tick the User Data Policy box, **Continue**, **Create**.
+6. **Data Access** → **Add or remove scopes**: add `https://www.googleapis.com/auth/gmail.send` and `https://www.googleapis.com/auth/gmail.readonly`, then **Update** and **Save**.
+7. **Audience** (in Google Auth Platform; to get back there use **APIs & Services → OAuth consent screen**) → scroll to **Test users** → **+ Add users**: add the exact Gmail address you will connect and **Save**. Leave the app in Testing. Without this Google shows "Access blocked: Open Dialer has not completed the Google verification process" (Error 403: access_denied); if you just added it, wait a minute and retry.
+8. **Clients** → **Create client**: type **Web application**, name `Open Dialer`, and under **Authorized redirect URIs** add exactly `http://localhost:3000/api/gmail/callback` (or your hosted address + `/api/gmail/callback`). Click **Create** and copy the **Client ID** and **Client secret** (the secret may be shown only once).
+9. Put them in `.env` (see `.env.example`):
+   ```
+   GMAIL_CLIENT_ID=your client ID
+   GMAIL_CLIENT_SECRET=your client secret
+   GMAIL_REDIRECT_URI=http://localhost:3000/api/gmail/callback
+   ```
+10. Restart Open Dialer, open it at that same address, go to Settings → Email → Gmail and click **Connect Gmail**. Pick the test-user account. Google warns "Google hasn't verified this app": click **Continue**, tick both permissions (send and read email) and **Continue**. Settings → Email → Gmail then shows **Connected**, and the email window's From line lists your Gmail send-as addresses.
+
+The redirect URI must match exactly (http/https and port). A hosted installation needs a stable HTTPS address.
+
+In Settings → Email, an owner can connect Gmail and choose an accepted Gmail send-as address. This sender is shared with users of the workspace. Lead emails use Gmail when connected; Resend remains available for app invitations and password resets. Unibox syncs replies to email threads started through Open Dialer while the server runs, approximately once per minute. Gmail attachments and unrelated mailbox messages are not imported. A waiting automation stops when a reply to its own previously sent Gmail thread is found; if Gmail cannot be checked, that waiting step is held until checking succeeds.
+
+Google may require verification and a security assessment for public apps using mailbox-read access. Google OAuth projects in testing can issue refresh tokens that expire after seven days. See [Google's Gmail authorization requirements](https://developers.google.com/workspace/gmail/api/auth/scopes) and [OAuth token expiration](https://developers.google.com/identity/protocols/oauth2).
 | Optional: a **Groq** key | AI features | https://console.groq.com/keys |
 
 Resend is how Open Dialer sends team invites and password resets. Verify your domain in Resend, create an API key, then
@@ -99,7 +131,7 @@ The Windows setup wizard installs Node.js, PostgreSQL and cloudflared for you. W
 
 ## Install on Windows
 
-1. Download **`OpenDialerSetup.exe`** from the [latest release](https://github.com/yogabayusavira/open-dialer/releases/latest).
+1. Download **`OpenDialerSetup.exe`** from the [1.0.2 release](https://github.com/yogabayusavira/open-dialer/releases/tag/v1.0.2).
 2. Run it. Windows may say "Windows protected your PC" because the installer isn't code-signed yet: click
    **More info → Run anyway**.
 3. The wizard shows what it will install (each with a link to read more) and asks where to install. Pick a drive with
