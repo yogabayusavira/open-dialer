@@ -39,16 +39,21 @@ Settings and can be switched off. Run it on your own computer or on a server.
   with export.
 - **Automations:** triggers like a received text from a matched lead, call outcome, finished transcript or answered qualifiers, then steps such as wait,
   send email, send text, Ask AI, move stage and follow up. Branch on individual qualifier answers or whether all were met.
-- **Unibox:** send texts to leads and reply to conversations, with incoming, outgoing and automation-sent texts grouped by contact.
-  Incoming email and media attachments are not available yet.
+- **Unibox:** texts and Gmail conversations with your leads in one inbox. Each conversation shows the lead, the campaign it
+  was sent from and the lead's stage; replies keep the campaign. Text media attachments and email from outside Open
+  Dialer threads are not imported.
+- **Email:** a Gmail-style composer (full view, minimize, Cc/Bcc, formatting bar with fonts, sizes, colours, lists and
+  links). Send from your own Gmail and its send-as aliases, or through Resend. Messages sent during a call are tagged
+  with that call's campaign.
 - **Live transcription (optional):** captions during a call and transcripts afterwards, through Twilio. Nothing is
   recorded.
 - **Teams:** invite-only accounts, owners and callers, several companies on one install.
+- **Themes:** Light (default), Dark and PlayStation, switchable from the sidebar, with previews in Settings → Appearance.
 
 Incoming calls are enabled by default for new settings; an owner can switch them off in Settings → Incoming calls and texts.
-In the current source version, choose **Connect calls and texts** there to configure Twilio's incoming webhooks.
+Choose **Connect calls and texts** there to configure Twilio's incoming webhooks.
 Open Dialer then updates them when its public address changes, provided routing has not been changed elsewhere.
-The 1.0.2 installer still requires manual webhook setup. The server and its public HTTPS address must be
+The server and its public HTTPS address must be
 reachable by Twilio; keep the owner's browser open and listening to answer calls.
 Browsers may require interaction before they can play an incoming call's ringtone.
 
@@ -56,7 +61,7 @@ Changing a Twilio number's incoming voice webhook replaces its existing voice ro
 and plan a fallback first. A separately hosted Twilio Function can alert Discord or forward calls when the primary
 webhook is unavailable, but Open Dialer does not configure or sync that fallback. A webhook fallback alone does
 not cover a browser that fails to answer while the server is online. Incoming SMS is stored only when the server
-receives Twilio's webhook; email receiving is not implemented yet. A Twilio Messaging Service may have its own
+receives Twilio's webhook; email replies are synced from Gmail only for threads Open Dialer started, about once a minute while the server runs. A Twilio Messaging Service may have its own
 incoming message routing that needs separate configuration.
 
 ## Screenshots
@@ -95,6 +100,7 @@ incoming message routing that needs separate configuration.
 | **cloudflared** (not needed on a server) | A tunnel so Twilio can reach your computer | https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/ |
 | **A Twilio account** with a voice-capable number | Placing calls | https://www.twilio.com/try-twilio |
 | A **Resend** account and **your own domain** | Emails team invites and password resets, sent from your domain (you verify the domain in Resend) | https://resend.com |
+| Optional: a **Google Cloud OAuth client** (free) | Send lead emails from your Gmail and see replies in Unibox. Setup steps: [Connecting Gmail](#connecting-gmail-for-lead-email), also in Settings → Email → Gmail | https://console.cloud.google.com |
 
 ### Connecting Gmail for lead email
 
