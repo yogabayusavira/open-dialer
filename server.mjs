@@ -30,6 +30,7 @@ const databaseUrl = process.env.DATABASE_URL?.trim();
 const database = databaseUrl ? new pg.Pool({ connectionString: databaseUrl }) : null;
 let databaseReady;
 const loginAttempts = new Map();
+const gmailAuthorizations = new Map();
 // Each request runs with its signed-in user and their company's workspace id; storage reads and writes use it.
 const requestContext = new AsyncLocalStorage();
 // The workspace that existed before accounts keeps its original row id, so its data didn't have to move.
@@ -532,7 +533,10 @@ function safeState(state) {
   // The AI key never leaves the server; the app only learns whether AI is ready and the key's last characters.
   const { key, ...ai } = state.ai || {};
   const { key: emailKey, ...email } = state.email || {};
-  return { ...state, connection: state.connection ? connection : null, ai: { ...ai, ready: Boolean(key || process.env.GROQ_API_KEY || process.env.OPENROUTER_API_KEY) }, email: { ...email, saved: Boolean(emailKey), envFallback: Boolean(process.env.RESEND_API_KEY && process.env.RESEND_FROM_EMAIL) } };
+  const envFallback = Boolean(process.env.RESEND_API_KEY && process.env.RESEND_FROM_EMAIL);
+  const effectiveFrom = emailKey && email.from ? email.from : envFallback ? process.env.RESEND_FROM_EMAIL : "";
+  const gmail = state.gmail ? { address: state.gmail.address, aliases: state.gmail.aliases, from: state.gmail.from } : null;
+  return { ...state, gmail, gmailConfigured: Boolean(process.env.GMAIL_CLIENT_ID && process.env.GMAIL_CLIENT_SECRET && process.env.GMAIL_REDIRECT_URI), connection: state.connection ? connection : null, ai: { ...ai, ready: Boolean(key || process.env.GROQ_API_KEY || process.env.OPENROUTER_API_KEY) }, email: { ...email, saved: Boolean(emailKey), envFallback, effectiveFrom } };
 }
 function activity(state, action, detail, leadId) {
   state.activity.unshift({
@@ -566,7 +570,7 @@ const callOutcomes = ["Interested", "Meeting booked", "Callback", "Maybe later",
 // The workspace's automations, as sent by the Automations page: a trigger (with the campaigns it listens to, none
 // meaning any) and a graph of nodes, n8n style. Each connection goes from a node's output ("out", or "yes"/"no" on an
 // If) to another node; an output can feed several nodes, and every connected branch runs.
-const automationTriggers = ["lead", "outcome", "voicemail", "transcribed", "qualified"];
+const automationTriggers = ["lead", "outcome", "voicemail", "transcribed", "qualified", "sms_received"];
 const triggersOf = (item) => Array.isArray(item?.triggers) && item.triggers.length ? [...new Set(item.triggers.filter((trigger) => automationTriggers.includes(trigger)))] : [automationTriggers.includes(item?.trigger) ? item.trigger : "lead"];
 const conditionOps = ["is", "is not", "contains", "is empty", "is not empty"];
 const flowPorts = ["out", "yes", "no"];
@@ -574,9 +578,9 @@ function cleanStep(step, trigger) {
   if (step?.type === "if") return { type: "if", field: cleanText(step.field, 180), op: conditionOps.includes(step.op) ? step.op : "is", value: cleanText(step.value, 200) };
   if (step?.type === "say" && trigger === "lead") return { type: "say", text: cleanText(step.text, 1000) };
   if (step?.type === "play" && trigger === "voicemail") return { type: "play", recordingId: /^vm_\w+$/.test(step.recordingId || "") ? step.recordingId : "" };
-  const later = trigger === "outcome" || trigger === "transcribed" || trigger === "qualified";
+  const later = trigger === "outcome" || trigger === "transcribed" || trigger === "qualified" || trigger === "sms_received";
   if (step?.type === "wait" && later) return { type: "wait", amount: Math.min(365, Math.max(1, Math.round(Number(step.amount) || 1))), unit: ["minutes", "hours", "days"].includes(step.unit) ? step.unit : "days" };
-  if (step?.type === "email" && later) return { type: "email", to: cleanText(step.to, 120), subject: cleanText(step.subject, 200), body: String(step.body || "").replace(/\r\n/g, "\n").slice(0, 5000) };
+  if (step?.type === "email" && later) return { type: "email", to: cleanText(step.to, 120), from: cleanEmail(step.from), subject: cleanText(step.subject, 200), body: String(step.body || "").replace(/\r\n/g, "\n").slice(0, 5000) };
   if (step?.type === "sms" && later) return { type: "sms", text: String(step.text || "").replace(/\r\n/g, "\n").slice(0, 640) };
   if (step?.type === "ask" && trigger === "transcribed") return { type: "ask", prompt: cleanText(step.prompt, 1000), field: cleanText(step.field, 60) };
   if (step?.type === "ai" && later) return { type: "ai", system: cleanText(step.system, 4000), assistant: cleanText(step.assistant, 4000), prompt: cleanText(step.prompt, 4000), field: cleanText(step.field, 60) };
@@ -968,16 +972,118 @@ function smsNumber(phone) {
   const digits = phoneKey(raw);
   return digits.length === 10 ? `+1${digits}` : digits ? `+${digits}` : "";
 }
-async function sendPlainEmail(config, to, subject, text) {
-  const html = `<div style="font-family:system-ui,sans-serif;font-size:15px;line-height:1.5;color:#111">${text.split(/\n{2,}/).map((part) => `<p>${escapeHtml(part).replace(/\n/g, "<br>")}</p>`).join("")}</div>`;
+// Formatted email bodies from the composer: only simple formatting tags survive, links only http(s)/mailto, and only
+// the font/alignment attributes emailAttrs allows. Text between tags arrives escaped from the browser; any stray < or > is escaped again.
+const emailTags = new Set(["b", "strong", "i", "em", "u", "s", "br", "p", "div", "span", "ul", "ol", "li", "a", "blockquote", "font"]);
+// The composer's font, size, colour and alignment: each attribute only in the exact shape the toolbar produces.
+function emailAttrs(name, attrs) {
+  const attr = (key) => attrs.match(new RegExp(`\\b${key}\\s*=\\s*"([^"]*)"`, "i"))?.[1] || "";
+  if (name === "font") {
+    const face = attr("face"), size = attr("size"), color = attr("color");
+    return `${/^[a-z ,]{1,60}$/i.test(face) ? ` face="${face}"` : ""}${/^[1-7]$/.test(size) ? ` size="${size}"` : ""}${/^#[0-9a-f]{3,6}$/i.test(color) ? ` color="${color}"` : ""}`;
+  }
+  const align = attr("style").match(/text-align:\s*(left|center|right|justify)/i)?.[1];
+  return ["div", "p"].includes(name) && align ? ` style="text-align:${align.toLowerCase()}"` : "";
+}
+function cleanEmailHtml(value) {
+  if (typeof value !== "string" || !value.trim()) return "";
+  return value.slice(0, 50000)
+    .replace(/<(script|style|iframe|object|embed|template|svg|math|head|title)\b[\s\S]*?<\/\1\s*>/gi, "")
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<\/?([a-z][a-z0-9]*)\b([^<>]*)>|[<>]/gi, (tag, name, attrs = "") => {
+      if (!name) return tag === "<" ? "&lt;" : "&gt;";
+      name = name.toLowerCase();
+      if (!emailTags.has(name)) return "";
+      if (tag[1] === "/") return `</${name}>`;
+      if (name !== "a") return `<${name}${emailAttrs(name, attrs)}>`;
+      const href = attrs.match(/\bhref\s*=\s*"([^"]*)"/i)?.[1] || "";
+      return /^(https?:|mailto:)/i.test(href.replace(/&amp;/g, "&").trim()) ? `<a href="${href}">` : "<a>";
+    });
+}
+// Cc / Bcc from the composer: comma- or space-separated addresses, up to 10. null when any address is invalid.
+function emailList(value) {
+  const items = String(value || "").split(/[\s,;]+/).filter(Boolean);
+  const clean = items.map((item) => cleanEmail(item));
+  return items.length <= 10 && clean.every(Boolean) ? clean : null;
+}
+async function sendPlainEmail(config, to, subject, text, richHtml = "", copies = {}) {
+  const html = richHtml ? `<div style="font-family:system-ui,sans-serif;font-size:15px;line-height:1.5;color:#111">${richHtml}</div>` : `<div style="font-family:system-ui,sans-serif;font-size:15px;line-height:1.5;color:#111">${text.split(/\n{2,}/).map((part) => `<p>${escapeHtml(part).replace(/\n/g, "<br>")}</p>`).join("")}</div>`;
   const response = await fetch("https://api.resend.com/emails", {
     method: "POST",
     headers: { authorization: `Bearer ${config.key}`, "content-type": "application/json" },
-    body: JSON.stringify({ from: config.from, to: [to], subject, html, text }),
+    body: JSON.stringify({ from: config.from, to: [to], ...(copies.cc?.length ? { cc: copies.cc } : {}), ...(copies.bcc?.length ? { bcc: copies.bcc } : {}), subject, html, text }),
   });
   if (!response.ok) {
     const detail = await response.json().catch(() => ({}));
     throw new Error(`Resend: ${detail.message || response.status}`);
+  }
+}
+
+async function gmailRequest(path, token, options = {}) {
+  const response = await fetch(`https://gmail.googleapis.com/gmail/v1/users/me${path}`, { ...options, headers: { authorization: `Bearer ${token}`, ...(options.headers || {}) } });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(`Gmail: ${data.error?.message || response.status}`);
+  return data;
+}
+async function gmailToken(refreshToken) {
+  if (!process.env.GMAIL_CLIENT_ID || !process.env.GMAIL_CLIENT_SECRET) throw new Error("Gmail is not configured on this server.");
+  const response = await fetch("https://oauth2.googleapis.com/token", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ client_id: process.env.GMAIL_CLIENT_ID, client_secret: process.env.GMAIL_CLIENT_SECRET, refresh_token: unseal(refreshToken), grant_type: "refresh_token" }) });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || !data.access_token) throw new Error("Gmail connection expired. Reconnect it in Settings → Email.");
+  return data.access_token;
+}
+async function sendGmail(gmail, to, subject, text, from, replyTo, html = "", copies = {}) {
+  const sender = from || gmail.from;
+  if (!gmail.aliases?.some((alias) => alias.email === sender)) throw new Error("This Gmail sending address is no longer available. Choose another in Settings → Email.");
+  if (!cleanEmail(to) || /[\r\n]/.test(subject)) throw new Error("Invalid email recipient or subject.");
+  const encodedSubject = `=?UTF-8?B?${Buffer.from(subject).toString("base64")}?=`;
+  const token = await gmailToken(gmail.token);
+  let replyHeaders = "";
+  if (replyTo) {
+    const previous = await gmailRequest(`/messages/${encodeURIComponent(replyTo.id)}?format=metadata&metadataHeaders=Message-ID&metadataHeaders=References`, token);
+    const headers = previous.payload?.headers || [];
+    const id = headers.find((item) => item.name.toLowerCase() === "message-id")?.value;
+    const refs = headers.find((item) => item.name.toLowerCase() === "references")?.value || "";
+    if (!id || /[\r\n]/.test(id + refs)) throw new Error("Gmail could not identify the message to reply to.");
+    replyHeaders = `In-Reply-To: ${id}\r\nReferences: ${refs ? `${refs} ` : ""}${id}\r\n`;
+  }
+  const copyHeaders = `${copies.cc?.length ? `Cc: ${copies.cc.join(", ")}\r\n` : ""}${copies.bcc?.length ? `Bcc: ${copies.bcc.join(", ")}\r\n` : ""}`;
+  const raw = Buffer.from(`From: ${sender}\r\nTo: ${to}\r\n${copyHeaders}Subject: ${encodedSubject}\r\n${replyHeaders}MIME-Version: 1.0\r\n${mimeBody(text, html)}`).toString("base64url");
+  return gmailRequest("/messages/send", token, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ raw, ...(replyTo ? { threadId: replyTo.threadId } : {}) }) });
+}
+// Plain text, or plain + HTML alternatives when the composer sent formatting.
+function mimeBody(text, html) {
+  const part = (type, body) => `Content-Type: ${type}; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n${Buffer.from(body).toString("base64").replace(/.{1,76}/g, "$&\r\n")}`;
+  if (!html) return part("text/plain", text);
+  const boundary = `od_${randomBytes(12).toString("hex")}`;
+  return `Content-Type: multipart/alternative; boundary="${boundary}"\r\n\r\n--${boundary}\r\n${part("text/plain", text)}\r\n--${boundary}\r\n${part("text/html", `<div>${html}</div>`)}\r\n--${boundary}--\r\n`;
+}
+function gmailText(payload) {
+  if (payload?.mimeType === "text/plain" && payload.body?.data) return Buffer.from(payload.body.data, "base64url").toString("utf8");
+  for (const part of payload?.parts || []) { const text = gmailText(part); if (text) return text; }
+  return "";
+}
+async function syncGmail() {
+  const state = await readState();
+  if (!state.gmail || !features(state).email) return;
+  const threads = [...new Set((state.messages || []).filter((message) => message.channel === "email" && message.direction === "outgoing" && message.threadId).map((message) => message.threadId))];
+  if (!threads.length) return;
+  const token = await gmailToken(state.gmail.token);
+  for (const threadId of threads) {
+    const sent = state.messages.find((message) => message.channel === "email" && message.direction === "outgoing" && message.threadId === threadId);
+    const thread = await gmailRequest(`/threads/${encodeURIComponent(threadId)}?format=full`, token);
+    const received = [];
+    for (const message of thread.messages || []) {
+      if ((message.labelIds || []).includes("SENT")) continue;
+      const headers = message.payload?.headers || [];
+      const header = (name) => headers.find((item) => item.name.toLowerCase() === name)?.value || "";
+      const sender = header("from").match(/<([^<>]+)>/)?.[1] || header("from");
+      if (cleanEmail(sender) !== cleanEmail(sent.from) || !/^\d+$/.test(String(message.internalDate || ""))) continue;
+      const at = new Date(Number(message.internalDate));
+      if (Number.isNaN(at.getTime()) || at.getTime() < Date.parse(sent.at)) continue;
+      received.push({ sid: `gmail:${message.id}`, channel: "email", provider: "gmail", threadId, from: sent.from, sender: sent.sender, subject: header("subject") || sent.subject, leadId: sent.leadId, campaign: sent.campaign || "", body: (gmailText(message.payload) || message.snippet || "").slice(0, 10000), at: at.toISOString(), mediaCount: 0 });
+    }
+    if (received.length) await updateState((fresh) => { fresh.messages ||= []; const existing = new Set(fresh.messages.map((message) => message.sid)); for (const message of received) if (!existing.has(message.sid)) fresh.messages.unshift(message); });
   }
 }
 const waitMs = { minutes: 60_000, hours: 3_600_000, days: 86_400_000 };
@@ -998,7 +1104,7 @@ async function runAutomation(item, leadId, ctx, from) {
   const text = (call?.transcript || []).map((line) => `${line.who === "you" ? "You" : "Them"}: ${line.text}`).join("\n");
   const outputs = { ...(ctx.outputs || {}) };
   const callTime = call?.sid && call.at ? new Date(call.at) : null;
-  const context = { transcript: text, outcome: ctx.outcome || "", call_time: callTime && !Number.isNaN(callTime.getTime()) ? callTime.toISOString() : "" };
+  const context = { transcript: text, outcome: ctx.outcome || "", call_time: callTime && !Number.isNaN(callTime.getTime()) ? callTime.toISOString() : "", message: ctx.message || "" };
   const resolveValue = (key) => key.startsWith("qualifier:") ? (key === "qualifier:__all__" ? (Object.values(ctx.qualifiers || {}).every((value) => value === true) && Object.keys(ctx.qualifiers || {}).length ? "Yes" : "No") : ctx.qualifiers?.[key.slice(10)] === true ? "Yes" : ctx.qualifiers?.[key.slice(10)] === false ? "No" : "") : key.startsWith("output:") ? String(outputs[key.slice(7)] || "") : Object.hasOwn(context, key) ? context[key] : automationField(key, view, state.campaignSettings, campaign);
   const fill = (template) => String(template || "").replace(/\{\{\s*([^{}]+?)\s*\}\}/g, (_, key) => resolveValue(key.trim()));
   const missing = (...templates) => templates.flatMap((template) => [...String(template || "").matchAll(/\{\{\s*(transcript|call_time|output:[^{}]+?)\s*\}\}/g)].map((match) => match[1].trim())).find((key) => !resolveValue(key));
@@ -1008,6 +1114,8 @@ async function runAutomation(item, leadId, ctx, from) {
   let stage = "";
   let due = "";
   const waits = [];
+  let emailThread = ctx.emailThread || "", emailSentAt = ctx.emailSentAt || "";
+  const emailThreads = Array.isArray(ctx.emailThreads) ? [...ctx.emailThreads] : emailThread ? [{ thread: emailThread, at: emailSentAt }] : [];
   const blocked = lead.dnc || state.dncNumbers.includes(phoneKey(lead.phone));
   const { nodes, edges } = flowGraph(item);
   const after = (id, port = "out") => edges.filter((edge) => edge.from === id && edge.port === port).map((edge) => edge.to);
@@ -1058,11 +1166,17 @@ async function runAutomation(item, leadId, ctx, from) {
       const absent = missing(step.subject, step.body);
       if (blocked) log.push(["Automation email skipped", `${item.name} · ${leadLabel(lead)} is on Do not call`]);
       else if (absent) { log.push(["Automation email skipped", `${item.name} · ${absent} is unavailable for this run`]); continue; }
-      else if (!config) log.push(["Automation email skipped", `${item.name} · email isn't set up (Settings → Email)`]);
+      else if (!features(state).email || (!state.gmail && !config)) log.push(["Automation email skipped", `${item.name} · email isn't set up (Settings → Email)`]);
       else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) log.push(["Automation email skipped", `${item.name} · ${leadLabel(lead)} has no email address`]);
       else {
         try {
-          await sendPlainEmail(config, to, cleanText(fill(step.subject), 200), fill(step.body));
+          if (state.gmail) {
+            const subject = cleanText(fill(step.subject), 200), body = fill(step.body), sender = step.from || state.gmail.from;
+            const sent = await sendGmail(state.gmail, to, subject, body, sender);
+            emailThread = sent.threadId; emailSentAt = new Date().toISOString();
+            emailThreads.push({ thread: emailThread, at: emailSentAt });
+            await updateState((fresh) => { fresh.messages ||= []; fresh.messages.unshift({ sid: `gmail:${sent.id}`, channel: "email", provider: "gmail", threadId: sent.threadId, from: to, sender, subject, leadId: lead.id, body, at: emailSentAt, mediaCount: 0, direction: "outgoing" }); });
+          } else await sendPlainEmail(config, to, cleanText(fill(step.subject), 200), fill(step.body));
           log.push(["Automation email sent", `${item.name} · ${leadLabel(lead)} · ${to}`]);
         } catch (error) {
           log.push(["Automation step failed", `${item.name} · email: ${error.message}`]);
@@ -1078,7 +1192,13 @@ async function runAutomation(item, leadId, ctx, from) {
       else if (!state.connection?.selectedNumber || !to) log.push(["Automation text skipped", `${item.name} · no Twilio number or lead phone`]);
       else {
         try {
-          await twilioRequest(state.connection, "/Messages.json", { To: to, From: state.connection.selectedNumber, Body: fill(step.text).slice(0, 1600) });
+          const body = fill(step.text).slice(0, 1600);
+          const sent = await twilioRequest(state.connection, "/Messages.json", { To: to, From: state.connection.selectedNumber, Body: body });
+          await updateState((fresh) => {
+            fresh.messages ||= [];
+            if (fresh.messages.some((message) => message.sid === sent.sid)) return false;
+            fresh.messages.unshift({ sid: sent.sid, from: to, leadId: lead.id, body, at: new Date().toISOString(), mediaCount: 0, direction: "outgoing" });
+          });
           log.push(["Automation text sent", `${item.name} · ${leadLabel(lead)} · ${to}`]);
         } catch (error) {
           log.push(["Automation step failed", `${item.name} · text: ${error.message}`]);
@@ -1088,7 +1208,7 @@ async function runAutomation(item, leadId, ctx, from) {
     if (step.type === "wait") {
       const next = after(id);
       if (next.length) {
-        const wait = { id: `job_${Date.now()}_${randomBytes(3).toString("hex")}`, automationId: item.id, leadId, next, ctx: { outcome: ctx.outcome || "", sid: ctx.sid || "", callId: ctx.callId || "", outputs: { ...outputs } }, runAt: Date.now() + Math.max(1, step.amount) * (waitMs[step.unit] || waitMs.days) };
+        const wait = { id: `job_${Date.now()}_${randomBytes(3).toString("hex")}`, automationId: item.id, leadId, next, ctx: { outcome: ctx.outcome || "", sid: ctx.sid || "", callId: ctx.callId || "", message: ctx.message || "", campaign: ctx.campaign || "", emailThread, emailSentAt, emailThreads, outputs: { ...outputs } }, runAt: Date.now() + Math.max(1, step.amount) * (waitMs[step.unit] || waitMs.days) };
         waits.push(wait);
         log.push(["Automation waiting", `${item.name} · ${leadLabel(lead)} · until ${new Date(wait.runAt).toLocaleString("en-US")}`]);
       }
@@ -1141,15 +1261,21 @@ async function runDueJobs() {
   const accounts = await readAccounts();
   for (const { id: ws } of accounts.workspaces) {
     await requestContext.run({ ws, locked: false }, async () => {
+      let gmailSynced = true;
+      try { await syncGmail(); } catch (error) { gmailSynced = false; console.error(`[open-dialer] Gmail sync (${ws}): ${error.message}`); }
       const due = await updateState((state) => {
         const now = Date.now();
-        const ready = (state.scheduled || []).filter((job) => job.runAt <= now);
+        const ready = (state.scheduled || []).filter((job) => job.runAt <= now && ((gmailSynced && state.gmail) || !job.ctx?.emailThread));
         if (!ready.length) return false;
-        state.scheduled = state.scheduled.filter((job) => job.runAt > now);
+        const readyIds = new Set(ready.map((job) => job.id));
+        state.scheduled = state.scheduled.filter((job) => !readyIds.has(job.id));
         return ready;
       });
       for (const job of due || []) {
-        const item = ((await readState()).automations || []).find((entry) => entry.id === job.automationId);
+        const latest = await readState();
+        const sentThreads = job.ctx?.emailThreads || (job.ctx?.emailThread ? [{ thread: job.ctx.emailThread, at: job.ctx.emailSentAt }] : []);
+        if (sentThreads.some((sent) => latest.messages?.some((message) => message.channel === "email" && message.threadId === sent.thread && message.direction !== "outgoing" && Date.parse(message.at) >= Date.parse(sent.at)))) continue;
+        const item = (latest.automations || []).find((entry) => entry.id === job.automationId);
         // Switched off or deleted while it waited: it stops here.
         if (item?.on) await runAutomation(item, job.leadId, job.ctx || {}, job.next);
       }
@@ -1333,6 +1459,7 @@ function mime(path) {
       ".css": "text/css",
       ".svg": "image/svg+xml",
       ".png": "image/png",
+      ".webp": "image/webp",
       ".ico": "image/x-icon",
     }[extname(path)] || "application/octet-stream"
   );
@@ -1347,6 +1474,14 @@ createServer(async (req, res) => {
     const store = { ws: null, user: null };
     if (url.pathname.startsWith("/api/") && !url.pathname.startsWith("/api/twilio/voice/")) {
       store.user = await sessionUser(req);
+      if (url.pathname === "/api/gmail/callback" && !store.user) {
+        const key = url.searchParams.get("state") || "";
+        const pending = gmailAuthorizations.get(key);
+        if (pending && pending.expires > Date.now() && safeEqual(cookies(req).gmail_oauth || "", key)) {
+          const accounts = await readAccounts();
+          store.user = accounts.users.find((user) => user.id === pending.user && user.workspace === pending.ws && user.role === "owner" && (user.sessionVersion || 0) === pending.version) || null;
+        }
+      }
       store.ws = store.user?.workspace || null;
     }
     // Every request that changes something waits its turn, so two users can't overwrite each other.
@@ -1375,13 +1510,17 @@ async function route(req, res, url) {
       if (!state.connection || !validTwilioSignature(req, params, state.connection) || params.AccountSid !== state.connection.accountSid) return json(res, 403, { error: "Invalid Twilio signature." });
       const sid = String(params.MessageSid || "");
       if (!/^SM[0-9a-f]{32}$/i.test(sid) || !state.connection.selectedNumber || phoneKey(params.To) !== phoneKey(state.connection.selectedNumber)) return json(res, 400, { error: "Unknown incoming number or message." });
-      await updateState((fresh) => {
+      const incoming = await updateState((fresh) => {
         fresh.messages ||= [];
         if (fresh.messages.some((message) => message.sid === sid)) return false;
         const from = cleanText(params.From, 40);
         const matches = fresh.leads.filter((lead) => phoneKey(from) && phoneKey(lead.phone) === phoneKey(from));
-        fresh.messages.unshift({ sid, from, leadId: matches.length === 1 ? matches[0].id : "", body: String(params.Body || "").slice(0, 1600), at: new Date().toISOString(), mediaCount: Math.min(10, Math.max(0, Number(params.NumMedia) || 0)) });
+        const campaign = fresh.messages.find((item) => item.channel !== "email" && item.campaign && phoneKey(item.from) === phoneKey(from))?.campaign || "";
+        const message = { sid, from, leadId: matches.length === 1 ? matches[0].id : "", campaign, body: String(params.Body || "").slice(0, 1600), at: new Date().toISOString(), mediaCount: Math.min(10, Math.max(0, Number(params.NumMedia) || 0)) };
+        fresh.messages.unshift(message);
+        return message;
       });
+      if (incoming?.leadId && !/^(STOP|STOPALL|UNSUBSCRIBE|CANCEL|END|QUIT)\s*$/i.test(incoming.body.trim())) await runTrigger("sms_received", incoming.leadId, { message: incoming.body }).catch((error) => console.error(`[open-dialer] Incoming text automation: ${error.message}`));
       return twiml(res, '<?xml version="1.0" encoding="UTF-8"?><Response></Response>');
     }
     if (["/api/twilio/voice/incoming", "/api/twilio/voice/incoming-status", "/api/twilio/voice/incoming-result"].includes(url.pathname) && req.method === "POST") {
@@ -1646,6 +1785,7 @@ async function route(req, res, url) {
       ["PUT", /^\/api\/campaigns\/script$/], ["POST", /^\/api\/campaigns\/script-pdf$/], ["DELETE", /^\/api\/campaigns\/script-pdf$/], ["PUT", /^\/api\/automations$/], ["GET", /^\/api\/twilio\/incoming-setup$/], ["POST", /^\/api\/twilio\/incoming-setup$/], ["PATCH", /^\/api\/settings\/features$/], ["PUT", /^\/api\/email\/settings$/], ["DELETE", /^\/api\/email\/settings$/], ["POST", /^\/api\/email\/test$/], ["POST", /^\/api\/voicemails$/], ["PATCH", /^\/api\/voicemails\/[^/]+$/], ["DELETE", /^\/api\/voicemails\/[^/]+$/],
       ["POST", /^\/api\/team$/], ["PATCH", /^\/api\/team\/[^/]+$/], ["DELETE", /^\/api\/team\/[^/]+$/], ["PATCH", /^\/api\/workspace$/],
       ["PUT", /^\/api\/ai\/settings$/], ["DELETE", /^\/api\/ai\/settings$/], ["POST", /^\/api\/ai\/(preview|forget)$/],
+      ["POST", /^\/api\/gmail\/(start|sender)$/], ["GET", /^\/api\/gmail\/callback$/], ["DELETE", /^\/api\/gmail\/connection$/],
     ];
     if (!isOwner() && ownerOnly.some(([method, path]) => method === req.method && path.test(url.pathname)))
       return json(res, 403, { error: "Only your company's owner can do that." });
@@ -2425,6 +2565,53 @@ async function route(req, res, url) {
       });
       return json(res, 200, next);
     }
+    if (url.pathname === "/api/gmail/start" && req.method === "POST") {
+      const clientId = process.env.GMAIL_CLIENT_ID;
+      const redirect = process.env.GMAIL_REDIRECT_URI;
+      if (!clientId || !process.env.GMAIL_CLIENT_SECRET || !redirect) return json(res, 409, { error: "Gmail is not configured on this server. Set up the Google OAuth application first." });
+      const callback = new URL(redirect);
+      if (callback.pathname !== "/api/gmail/callback" || callback.search || callback.hash || (callback.protocol !== "https:" && !(callback.protocol === "http:" && ["localhost", "127.0.0.1"].includes(callback.hostname)))) return json(res, 400, { error: "GMAIL_REDIRECT_URI must be an HTTPS callback or a localhost callback ending in /api/gmail/callback." });
+      if (callback.host.toLowerCase() !== String(req.headers.host || "").toLowerCase()) return json(res, 400, { error: `Open Open Dialer at ${callback.origin} to connect Gmail.` });
+      const state = randomBytes(32).toString("base64url");
+      const verifier = randomBytes(32).toString("base64url");
+      for (const [key, value] of gmailAuthorizations) if (value.expires < Date.now()) gmailAuthorizations.delete(key);
+      gmailAuthorizations.set(state, { user: currentUser().id, ws: currentWorkspace(), version: currentUser().sessionVersion || 0, verifier, expires: Date.now() + 10 * 60_000 });
+      res.setHeader("set-cookie", `gmail_oauth=${state}; HttpOnly; SameSite=Lax; Path=/api/gmail/callback; Max-Age=600${callback.protocol === "https:" ? "; Secure" : ""}`);
+      const auth = new URL("https://accounts.google.com/o/oauth2/v2/auth");
+      auth.search = new URLSearchParams({ client_id: clientId, redirect_uri: redirect, response_type: "code", scope: "https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/gmail.readonly", access_type: "offline", prompt: "consent", state, code_challenge: createHash("sha256").update(verifier).digest("base64url"), code_challenge_method: "S256" }).toString();
+      return json(res, 200, { url: auth.toString() });
+    }
+    if (url.pathname === "/api/gmail/callback" && req.method === "GET") {
+      const stateKey = url.searchParams.get("state") || "";
+      const pending = gmailAuthorizations.get(stateKey);
+      gmailAuthorizations.delete(stateKey);
+      res.setHeader("set-cookie", "gmail_oauth=; HttpOnly; SameSite=Lax; Path=/api/gmail/callback; Max-Age=0");
+      if (!pending || pending.expires < Date.now() || pending.user !== currentUser().id || pending.ws !== currentWorkspace() || !safeEqual(cookies(req).gmail_oauth || "", stateKey)) return json(res, 400, { error: "Gmail connection expired. Start again in Settings → Email." });
+      if (url.searchParams.get("error") || !url.searchParams.get("code")) return json(res, 400, { error: "Google authorization was cancelled. Return to Settings → Email to try again." });
+      const response = await fetch("https://oauth2.googleapis.com/token", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ code: url.searchParams.get("code"), client_id: process.env.GMAIL_CLIENT_ID, client_secret: process.env.GMAIL_CLIENT_SECRET, redirect_uri: process.env.GMAIL_REDIRECT_URI, code_verifier: pending.verifier, grant_type: "authorization_code" }) });
+      const tokens = await response.json().catch(() => ({}));
+      if (!response.ok || !tokens.access_token || !tokens.refresh_token) return json(res, 400, { error: "Google did not provide offline access. Return to Settings → Email and try connecting again." });
+      const granted = String(tokens.scope || "").split(/\s+/);
+      if (!["https://www.googleapis.com/auth/gmail.send", "https://www.googleapis.com/auth/gmail.readonly"].every((scope) => granted.includes(scope))) return json(res, 400, { error: "Allow both sending and reading email to connect Gmail. Return to Settings → Email to try again." });
+      const profile = await gmailRequest("/profile", tokens.access_token);
+      const list = await gmailRequest("/settings/sendAs", tokens.access_token);
+      const aliases = (list.sendAs || []).filter((item) => cleanEmail(item.sendAsEmail) && (item.isPrimary || item.verificationStatus === "accepted")).map((item) => ({ email: cleanEmail(item.sendAsEmail), default: Boolean(item.isDefault) }));
+      const address = cleanEmail(profile.emailAddress);
+      if (!address || !aliases.length) return json(res, 400, { error: "Google did not return a usable sending address." });
+      await updateState((fresh) => { fresh.gmail = { address, aliases, from: aliases.find((item) => item.default)?.email || address, token: seal(tokens.refresh_token) }; activity(fresh, "Gmail connected", address); });
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer" });
+      return res.end('<!doctype html><html><head><meta name="referrer" content="no-referrer"><title>Gmail connected</title></head><body><p>Gmail connected. <a href="/#settings/email">Return to Open Dialer</a>.</p><script>location.replace("/#settings/email")</script></body></html>');
+    }
+    if (url.pathname === "/api/gmail/sender" && req.method === "POST") {
+      const body = await getBody(req);
+      const sender = cleanEmail(body.from);
+      const saved = await updateState((state) => { if (!state.gmail?.aliases?.some((item) => item.email === sender)) return false; state.gmail.from = sender; return true; });
+      return saved ? json(res, 200, { ok: true }) : json(res, 400, { error: "Choose an available Gmail address." });
+    }
+    if (url.pathname === "/api/gmail/connection" && req.method === "DELETE") {
+      await updateState((state) => { delete state.gmail; activity(state, "Gmail disconnected", ""); });
+      return json(res, 200, { ok: true });
+    }
     // Settings → Email: the workspace's own Resend key and sender, so mail goes out from its own domain.
     if (url.pathname === "/api/email/settings" && req.method === "PUT") {
       const body = await getBody(req);
@@ -2455,6 +2642,76 @@ async function route(req, res, url) {
         return json(res, 502, { error: error.message });
       }
       return json(res, 200, { sentTo: currentUser().email });
+    }
+    if (url.pathname === "/api/unibox/reply" && req.method === "POST") {
+      const body = await getBody(req);
+      const state = await readState();
+      const message = (state.messages || []).find((item) => item.sid === body.messageSid);
+      const lead = message?.leadId ? findLead(state, message.leadId) : null;
+      if (!message || (message.leadId ? !lead : !isOwner())) return json(res, 404, { error: "Conversation not found." });
+      if (message.channel === "email") {
+        if (!lead || lead.dnc || state.dncNumbers.includes(phoneKey(lead.phone))) return json(res, 403, { error: "This lead is on the do-not-call list." });
+        const text = typeof body.text === "string" ? body.text.trim() : "";
+        if (!text || text.length > 1600) return json(res, 400, { error: "Enter a message of up to 1,600 characters." });
+        if (!features(state).email || !state.gmail) return json(res, 409, { error: "Connect Gmail and turn on email first." });
+        const sender = message.sender || state.gmail.from;
+        const subject = message.subject || "";
+        const sent = await sendGmail(state.gmail, message.from, subject, text, sender, { id: message.sid.replace(/^gmail:/, ""), threadId: message.threadId });
+        state.messages.unshift({ sid: `gmail:${sent.id}`, channel: "email", provider: "gmail", threadId: sent.threadId, from: message.from, sender, subject, leadId: lead.id, campaign: message.campaign || "", body: text, at: new Date().toISOString(), mediaCount: 0, direction: "outgoing" });
+        activity(state, "Email sent", `${leadLabel(lead)} · ${message.from}`, lead.id);
+        await writeState(state);
+        return json(res, 200, { ok: true });
+      }
+      const to = smsNumber(message.from);
+      if (!/^\+[1-9]\d{7,14}$/.test(to)) return json(res, 400, { error: "This conversation does not have a valid phone number." });
+      if (lead?.dnc || state.dncNumbers.includes(phoneKey(to)) || state.leads.some((item) => item.dnc && phoneKey(item.phone) === phoneKey(to))) return json(res, 403, { error: "This number is on the do-not-call list." });
+      const text = typeof body.text === "string" ? body.text.trim() : "";
+      if (!text || text.length > 1600) return json(res, 400, { error: "Enter a message of up to 1,600 characters." });
+      if (!features(state).sms || !state.connection?.selectedNumber) return json(res, 409, { error: "Connect a Twilio number and turn on texting in Settings first." });
+      const sent = await twilioRequest(state.connection, "/Messages.json", { To: to, From: state.connection.selectedNumber, Body: text });
+      state.messages.unshift({ sid: sent.sid, from: to, leadId: lead?.id || "", campaign: message.campaign || "", body: text, at: new Date().toISOString(), mediaCount: 0, direction: "outgoing" });
+      activity(state, "Text sent", lead ? `${leadLabel(lead)} · ${to}` : to, lead?.id);
+      await writeState(state);
+      return json(res, 200, { ok: true });
+    }
+    if (url.pathname === "/api/lead-message" && req.method === "POST") {
+      const body = await getBody(req);
+      const state = await readState();
+      const lead = findLead(state, String(body.leadId || ""));
+      if (!lead) return json(res, 404, { error: "Lead not found." });
+      if (lead.dnc || state.dncNumbers.includes(phoneKey(lead.phone))) return json(res, 403, { error: "This lead is on the do-not-call list." });
+      const text = typeof body.text === "string" ? body.text.trim() : "";
+      if (!text || text.length > 1600) return json(res, 400, { error: "Enter a message of up to 1,600 characters." });
+      // The campaign this was sent from (e.g. the Dialer's), kept only if the lead is in it; Unibox shows it as a tag.
+      const campaign = (lead.campaigns || []).includes(campaignName(body.campaign)) ? campaignName(body.campaign) : "";
+      if (body.channel === "sms") {
+        const to = smsNumber(body.to);
+        if (!/^\+[1-9]\d{7,14}$/.test(to)) return json(res, 400, { error: "Enter a valid phone number with country code." });
+        if (state.dncNumbers.includes(phoneKey(to))) return json(res, 403, { error: "This number is on the do-not-call list." });
+        if (!features(state).sms || !state.connection?.selectedNumber) return json(res, 409, { error: "Connect a Twilio number and turn on texting in Settings first." });
+        const sent = await twilioRequest(state.connection, "/Messages.json", { To: to, From: state.connection.selectedNumber, Body: text });
+        state.messages ||= [];
+        state.messages.unshift({ sid: sent.sid, from: to, leadId: lead.id, campaign, body: text, at: new Date().toISOString(), mediaCount: 0, direction: "outgoing" });
+        activity(state, "Text sent", `${leadLabel(lead)} · ${to}`, lead.id);
+      } else if (body.channel === "email") {
+        const to = cleanEmail(body.to);
+        const subject = cleanText(body.subject, 200);
+        if (!to || !subject) return json(res, 400, { error: "Enter a valid email address and subject." });
+        const copies = { cc: emailList(body.cc), bcc: emailList(body.bcc) };
+        if (!copies.cc || !copies.bcc) return json(res, 400, { error: "Check the Cc and Bcc addresses (up to 10 each)." });
+        const config = emailConfig(state);
+        if (!features(state).email || (!state.gmail && !config)) return json(res, 409, { error: "Set up your email sender in Settings → Email and turn on email first." });
+        const html = cleanEmailHtml(body.html);
+        if (state.gmail) {
+          const sender = body.from || state.gmail.from;
+          const sent = await sendGmail(state.gmail, to, subject, text, sender, undefined, html, copies);
+          state.messages ||= [];
+          state.messages.unshift({ sid: `gmail:${sent.id}`, channel: "email", provider: "gmail", threadId: sent.threadId, from: to, sender, subject, leadId: lead.id, campaign, body: text, at: new Date().toISOString(), mediaCount: 0, direction: "outgoing" });
+        } else await sendPlainEmail(config, to, subject, text, html, copies);
+        activity(state, "Email sent", `${leadLabel(lead)} · ${to} · ${subject}`, lead.id);
+      } else return json(res, 400, { error: "Choose text or email." });
+      await writeState(state);
+      return json(res, 200, { ok: true });
     }
     if (url.pathname === "/api/settings" && req.method === "PATCH") {
       const { bookingUrl } = await getBody(req);
@@ -2589,6 +2846,7 @@ async function route(req, res, url) {
       });
       return json(res, 201, { sid: remote.sid, callId });
     }
+    if (url.pathname.startsWith("/api/")) return json(res, 404, { error: "This API is unavailable. Restart Open Dialer after updating." });
     const requested =
       url.pathname === "/" ? "index.html" : url.pathname.replace(/^\//, "");
     const file = normalize(join(distDir, requested));
