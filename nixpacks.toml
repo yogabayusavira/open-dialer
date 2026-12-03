@@ -1,8 +1,12 @@
 [phases.setup]
 nixPkgs = ["nodejs_22"]
 
+[variables]
+NODE_ENV = "production"
+
 [phases.install]
-cmds = ["npm ci"]
+# NODE_ENV=production would make npm skip the dev packages the build needs (TypeScript).
+cmds = ["npm ci --include=dev"]
 
 [phases.build]
 cmds = ["npm run build"]
