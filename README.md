@@ -54,7 +54,7 @@ Optional paid services and their costs are listed in Settings.
   admins add, open and manage every company from Settings → Admin (see [Roles and Admin settings](#roles-and-admin-settings)).
 - **Guided setup:** after you create your account, a one-question-at-a-time wizard connects Twilio, email, Gmail and
   AI. Skip any step and finish it later in Settings.
-- **Themes:** Light (default), Dark and PlayStation, switchable from the sidebar, with previews in Settings → Appearance.
+- **Themes:** Light (default), Dark, PlayStation and Hacker, switchable from the sidebar, with previews in Settings → Appearance.
 
 Incoming calls are enabled by default for new settings; a manager can switch them off in Settings → Incoming calls and texts.
 Choose **Connect calls and texts** there to configure Twilio's incoming webhooks.
@@ -72,18 +72,47 @@ incoming message routing that needs separate configuration.
 
 ## Screenshots
 
-<p align="center"><img src="docs/screenshots/dialer-light.png" alt="Open Dialer in Light theme, showing calling windows and a lead's details" width="900"></p>
-<p align="center"><sub>The dialer in Light: calling windows, the lead queue and the selected lead.</sub></p>
+<p align="center"><img src="docs/screenshots/dialer.png" alt="The dialer: analog clocks for each time zone, the lead list, and the selected lead with their local time and opening hours" width="900"></p>
+<p align="center"><sub>The dialer: a clock for each time zone your leads are in (drag to reorder, sort, or hide), who you're calling, their local time and opening hours, pinned details and the script.</sub></p>
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/screenshots/dialer-dark.png" alt="Open Dialer in Dark theme"><br><sub>Dark theme</sub></td>
-    <td width="50%"><img src="docs/screenshots/dialer-playstation.png" alt="Open Dialer in PlayStation theme"><br><sub>PlayStation theme</sub></td>
+    <td width="50%"><img src="docs/screenshots/dashboard.png" alt="The dashboard with today's numbers, what's due and calls per day"><br><sub>Dashboard: today's calls, what's due, lead weather and calls per day.</sub></td>
+    <td width="50%"><img src="docs/screenshots/tasks.png" alt="Tasks with callbacks and follow-ups"><br><sub>Tasks: callbacks, follow-ups and your own to-dos in one list.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/unibox.png" alt="Unibox with texts and an email thread"><br><sub>Unibox: texts and email replies in one inbox, with an unread count in the sidebar.</sub></td>
+    <td width="50%"><img src="docs/screenshots/automations.png" alt="An automation on the canvas: call outcome, an If with Yes and No branches to two texts, and a wait then follow-up"><br><sub>Automations: connect nodes into branches, like an If that texts each kind of lead differently.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/campaigns.png" alt="Campaign cards"><br><sub>Campaigns: each with its script, leads and settings.</sub></td>
+    <td width="50%"><img src="docs/screenshots/leads.png" alt="The leads list"><br><sub>Leads: who to call next, follow-ups and the do-not-call list.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/pipeline.png" alt="The pipeline board with stages"><br><sub>Pipeline: drag leads between stages; deal values add up.</sub></td>
+    <td width="50%"><img src="docs/screenshots/scripts.png" alt="A campaign's scripts with calls, connects and meeting rate for each"><br><sub>Scripts: several per campaign, each with its own calls, connects and meeting rate.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/analytics.png" alt="Analytics: calls, connects and connect rate, calls per day, how calls ended and calls by person"><br><sub>Analytics: calls and connects over time, how calls ended, and who made them.</sub></td>
+    <td width="50%"><img src="docs/screenshots/voicemails.png" alt="Recorded voicemails with what each one says and its campaign tag"><br><sub>Voicemails: record once, tag the campaign, see what each one says.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/features-and-costs.png" alt="Settings, Features and costs"><br><sub>Features & costs: what each part costs, with a switch for paid extras.</sub></td>
+    <td width="50%"></td>
   </tr>
 </table>
 
-<p align="center"><img src="docs/screenshots/composer-playstation.png" alt="Email composer with a sample follow-up, shown in PlayStation theme" width="900"></p>
-<p align="center"><sub>Compose a follow-up from Unibox.</sub></p>
+### Themes
+
+Light is the default. Switch themes from the button above your profile in the sidebar.
+
+<table>
+  <tr>
+    <td width="33%"><img src="docs/screenshots/theme-dark.png" alt="The dialer in Dark theme"><br><sub>Dark</sub></td>
+    <td width="33%"><img src="docs/screenshots/theme-playstation.png" alt="The dialer in PlayStation theme"><br><sub>PlayStation</sub></td>
+    <td width="33%"><img src="docs/screenshots/theme-hacker.png" alt="The dialer in Hacker theme, with rising 0s and 1s behind it"><br><sub>Hacker</sub></td>
+  </tr>
+</table>
 
 <sub>Screenshots use made-up businesses and 555 numbers.</sub>
 
