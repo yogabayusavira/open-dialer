@@ -3275,7 +3275,7 @@ function LeadList({
             <select className="lead-bulk-assign" value="" aria-label="Assign the selected leads" onChange={(event) => { const value = event.target.value; if (value) void onAssign(picked.map((lead) => lead.id), value === "none" ? "" : value).then((done) => done && setChecked(new Set())); }}>
               <option value="">Assign to…</option>
               {team.map((member) => <option key={member.id} value={member.id}>{member.name}{member.role === "owner" ? " (manager)" : ""}</option>)}
-              <option value="none">No one (owners only)</option>
+              <option value="none">No one (managers only)</option>
             </select>
           )}
           <button type="button" className="toolbar-button" onClick={() => exportLeads(picked, "open-dialer-selected-leads.csv")}>Export selected</button>

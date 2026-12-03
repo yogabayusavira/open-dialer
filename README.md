@@ -47,14 +47,17 @@ Settings and can be switched off. Run it on your own computer or on a server.
   with that call's campaign.
 - **Live transcription (optional):** captions during a call and transcripts afterwards, through Twilio. Nothing is
   recorded.
-- **Teams:** invite-only accounts, owners and callers, several companies on one install.
+- **Teams and companies:** invite-only accounts with Managers and Callers, and several companies on one install. Server
+  admins add, open and manage every company from Settings → Admin (see [Roles and Admin settings](#roles-and-admin-settings)).
+- **Guided setup:** after you create your account, a one-question-at-a-time wizard connects Twilio, email, Gmail and
+  AI. Skip any step and finish it later in Settings.
 - **Themes:** Light (default), Dark and PlayStation, switchable from the sidebar, with previews in Settings → Appearance.
 
-Incoming calls are enabled by default for new settings; an owner can switch them off in Settings → Incoming calls and texts.
+Incoming calls are enabled by default for new settings; a manager can switch them off in Settings → Incoming calls and texts.
 Choose **Connect calls and texts** there to configure Twilio's incoming webhooks.
 Open Dialer then updates them when its public address changes, provided routing has not been changed elsewhere.
 The server and its public HTTPS address must be
-reachable by Twilio; keep the owner's browser open and listening to answer calls.
+reachable by Twilio; keep a manager's browser open and listening to answer calls.
 Browsers may require interaction before they can play an incoming call's ringtone.
 
 Changing a Twilio number's incoming voice webhook replaces its existing voice routing; review any existing Function
@@ -100,11 +103,12 @@ incoming message routing that needs separate configuration.
 | **cloudflared** (not needed on a server) | A tunnel so Twilio can reach your computer | https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/ |
 | **A Twilio account** with a voice-capable number | Placing calls | https://www.twilio.com/try-twilio |
 | A **Resend** account and **your own domain** | Emails team invites and password resets, sent from your domain (you verify the domain in Resend) | https://resend.com |
-| Optional: a **Google Cloud OAuth client** (free) | Send lead emails from your Gmail and see replies in Unibox. Setup steps: [Connecting Gmail](#connecting-gmail-for-lead-email), also in Settings → Email → Gmail | https://console.cloud.google.com |
+| Optional: a **Google Cloud OAuth client** (free) | Send lead emails from your Gmail and see replies in Unibox. Setup steps: [Connecting Gmail](#connecting-gmail-for-lead-email), also in Settings → Admin → Server | https://console.cloud.google.com |
+| Optional: a **Groq** or **OpenRouter** key | AI features | https://console.groq.com/keys |
 
 ### Connecting Gmail for lead email
 
-Gmail is optional. The server owner sets it up once in Google Cloud (about 10 minutes); the same steps are in the app under Settings → Email → Gmail.
+Gmail is optional. A server admin sets it up once in Google Cloud (about 10 minutes); the same steps are in the app under Settings → Admin → Server, and in the setup wizard.
 
 1. Go to [console.cloud.google.com](https://console.cloud.google.com/) and sign in.
 2. **Create a new project:** at the top left, next to the "Google Cloud" logo, click the project picker button (it shows the current project or "Select a project"). Click **New project**, name it `Open Dialer`, click **Create**, then pick it in the same picker so it is the selected project.
@@ -113,24 +117,18 @@ Gmail is optional. The server owner sets it up once in Google Cloud (about 10 mi
 5. **Project configuration** (Google Auth Platform): App information (name `Open Dialer`, your support email) → Audience **External** → Contact information (your email) → Finish: tick the User Data Policy box, **Continue**, **Create**.
 6. **Data Access** → **Add or remove scopes**: add `https://www.googleapis.com/auth/gmail.send` and `https://www.googleapis.com/auth/gmail.readonly`, then **Update** and **Save**.
 7. **Audience** (in Google Auth Platform; to get back there use **APIs & Services → OAuth consent screen**) → scroll to **Test users** → **+ Add users**: add the exact Gmail address you will connect and **Save**. Leave the app in Testing. Without this Google shows "Access blocked: Open Dialer has not completed the Google verification process" (Error 403: access_denied); if you just added it, wait a minute and retry.
-8. **Clients** → **Create client**: type **Web application**, name `Open Dialer`, and under **Authorized redirect URIs** add exactly `http://localhost:3000/api/gmail/callback` (or your hosted address + `/api/gmail/callback`). Click **Create** and copy the **Client ID** and **Client secret** (the secret may be shown only once).
-9. Put them in `.env` (see `.env.example`):
-   ```
-   GMAIL_CLIENT_ID=your client ID
-   GMAIL_CLIENT_SECRET=your client secret
-   GMAIL_REDIRECT_URI=http://localhost:3000/api/gmail/callback
-   ```
-10. Restart Open Dialer, open it at that same address, go to Settings → Email → Gmail and click **Connect Gmail**. Pick the test-user account. Google warns "Google hasn't verified this app": click **Continue**, tick both permissions (send and read email) and **Continue**. Settings → Email → Gmail then shows **Connected**, and the email window's From line lists your Gmail send-as addresses.
+8. **Clients** → **Create client**: type **Web application**, name `Open Dialer`, and under **Authorized redirect URIs** add the exact address shown in Settings → Admin → Server (it is your Open Dialer address + `/api/gmail/callback`, like `http://localhost:3000/api/gmail/callback`). Click **Create** and copy the **Client ID** and **Client secret** (the secret may be shown only once).
+9. Paste them into Settings → Admin → Server → Gmail app and **Save**. No restart needed. (`GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET` and `GMAIL_REDIRECT_URI` in `.env` still work as a fallback; what you save in the app wins.)
+10. Open Open Dialer at that same address, go to Settings → Email → Gmail and click **Connect Gmail**. Pick the test-user account. Google warns "Google hasn't verified this app": click **Continue**, tick both permissions (send and read email) and **Continue**. Settings → Email → Gmail then shows **Connected**, and the email window's From line lists your Gmail send-as addresses.
 
 The redirect URI must match exactly (http/https and port). A hosted installation needs a stable HTTPS address.
 
-In Settings → Email, an owner can connect Gmail and choose an accepted Gmail send-as address. This sender is shared with users of the workspace. Lead emails use Gmail when connected; Resend remains available for app invitations and password resets. Unibox syncs replies to email threads started through Open Dialer while the server runs, approximately once per minute. Gmail attachments and unrelated mailbox messages are not imported. A waiting automation stops when a reply to its own previously sent Gmail thread is found; if Gmail cannot be checked, that waiting step is held until checking succeeds.
+In Settings → Email, a manager can connect Gmail and choose an accepted Gmail send-as address. This sender is shared with users of the workspace. Lead emails use Gmail when connected; Resend remains available for app invitations and password resets. Unibox syncs replies to email threads started through Open Dialer while the server runs, approximately once per minute. Gmail attachments and unrelated mailbox messages are not imported. A waiting automation stops when a reply to its own previously sent Gmail thread is found; if Gmail cannot be checked, that waiting step is held until checking succeeds.
 
 Google may require verification and a security assessment for public apps using mailbox-read access. Google OAuth projects in testing can issue refresh tokens that expire after seven days. See [Google's Gmail authorization requirements](https://developers.google.com/workspace/gmail/api/auth/scopes) and [OAuth token expiration](https://developers.google.com/identity/protocols/oauth2).
-| Optional: a **Groq** key | AI features | https://console.groq.com/keys |
 
 Resend is how Open Dialer sends team invites and password resets. Verify your domain in Resend, create an API key, then
-add the key and a sender on that domain in Settings → Integrations → Email right after you create your owner account.
+add the key and a sender on that domain in the setup wizard, or later in Settings → Integrations → Email.
 
 The Windows setup wizard installs Node.js, PostgreSQL and cloudflared for you. What each part costs is listed in
 [PRICES.md](PRICES.md) and in the app under Settings, Features & costs. The app itself is free.
@@ -145,9 +143,9 @@ The Windows setup wizard installs Node.js, PostgreSQL and cloudflared for you. W
    for permission for Node.js and PostgreSQL), creates the `opendialer` database, runs `npm install` and writes
    `.env` with the database address and a freshly generated encryption key. You never edit `.env` by hand.
 4. Leave **Start Open Dialer now** ticked and click Finish. Later, start it from the Start menu or desktop shortcut.
-5. In the browser, **create your owner account** (the first visit asks for it), then go to **Settings → Phone
-   numbers** and connect Twilio with your Account SID and Auth Token, and **Settings → Integrations → Email** to add
-   your Resend key and sender.
+5. In the browser, **create your account** (the first visit asks for it; you become the install's Owner). The setup
+   wizard then asks one question at a time: Twilio (Account SID, Auth Token, a number), email (Resend or Gmail) and
+   AI. Skip anything with **Do this later**; it stays in Settings → Setup.
 
 Already have PostgreSQL? Setup asks for its admin password once to create Open Dialer's own database and user. Keep
 the Open Dialer window open while you call. Uninstalling keeps your `data` folder and `.env`. More detail and
@@ -175,7 +173,7 @@ Using Claude Code, Codex or another coding agent? Paste this:
 > `npm install`, then `npm run setup`, which creates the `opendialer` database and writes `.env` with its address and
 > new secrets (if PostgreSQL was already installed, it asks for the admin password: ask me for it, don't guess).
 > Never print or share what's in `.env`. Then run `npm run local`, open http://localhost:3000, and tell me to create
-> my owner account and connect Twilio in Settings → Phone numbers. If a step fails, show me the error and explain it
+> my account and follow the setup wizard. If a step fails, show me the error and explain it
 > before trying something else.
 
 ## Deploy on a server
@@ -217,11 +215,11 @@ Steps:
    - `DATABASE_URL`: your PostgreSQL connection string.
    - `OPEN_DIALER_ENCRYPTION_KEY`: a long random secret. Generate one with
      `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"` and never change it afterwards.
-   - `OPEN_DIALER_PUBLIC_URL`: the app's HTTPS address, like `https://dialer.yourcompany.com`. Twilio and email links
-     use it.
+   - Optional: `OPEN_DIALER_PUBLIC_URL`, the app's HTTPS address, like `https://dialer.yourcompany.com`. Twilio and
+     email links use it. You can leave it out and enter it in the setup wizard or Settings → Admin → Server instead.
 3. Point your domain at it and deploy. The app creates its database table on first start.
-4. Open the address, create the owner account, then connect Twilio (Settings → Phone numbers) and Resend
-   (Settings → Integrations → Email).
+4. Open the address and create your account. Pick **On a server** in the setup wizard; it asks for the public
+   address, then Twilio, email and AI.
 
 With plain Docker on a server:
 
@@ -234,6 +232,32 @@ Then put it behind HTTPS (your platform's proxy, Caddy or nginx).
 
 Before real calls, check consent and calling rules for where you call. Some US states also require consent for call
 transcription.
+
+## Roles and Admin settings
+
+Each account has a role inside its company, and some accounts also have a role over the whole install.
+
+| Role | Can do |
+|---|---|
+| **Caller** | Calls and works the leads assigned to them. |
+| **Manager** | Everything in their company: Twilio, email, AI, team, imports, scripts, automations, all leads. |
+| **Admin** | Settings → Admin: add, rename, open and delete companies, and set up the Server page. Inside a company they open, they act as its Manager. |
+| **Sudo admin** | What an admin can do, plus making other people admins or sudo admins. |
+| **Owner** | One per install: the person who created it. Nobody can remove or demote them. They can hand ownership to someone else and become a sudo admin. |
+
+- **Companies:** each company has its own leads, calls, numbers and settings. A new company starts with an invite for
+  its Manager and gets the setup wizard on first sign-in.
+- **Opening a company:** Settings → Admin → Companies → **Open**. A line at the top shows which company you are in,
+  with a way back to your own. Incoming calls never ring an admin who is visiting.
+- **Protections:** a company keeps at least one Manager, Managers can't remove someone who runs the server, and a
+  company that holds an admin can't be deleted.
+- **Server page:** the public address and the Google (Gmail) app, saved in the app. No restart needed.
+
+### What `.env` still needs
+
+Only what the server needs before it can read its own settings: `DATABASE_URL`, `OPEN_DIALER_ENCRYPTION_KEY`, and
+optionally `PORT` and `NODE_ENV`. The installer and `npm run setup` write these for you. Everything else (public address, Gmail
+app, Resend, AI keys) is set in the app; the matching `.env` values still work as fallbacks.
 
 ## Security
 

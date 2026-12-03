@@ -1,6 +1,6 @@
 # Plan: Admin settings, companies, roles and first-time setup
 
-Status: agreed in chat on 2026-12-03, not built yet. Build in the phase order below; each phase ships on its own.
+Status: agreed in chat on 2026-12-03; all six phases built the same day. Build in the phase order below; each phase ships on its own.
 
 ## Goals
 
@@ -193,7 +193,7 @@ Every other variable keeps working as a fallback; `.env.example` comments say "o
    saved client used over env; secret never returned to the client; bad URL refused.
 5. **Setup wizard** (built 2026-12-03 as a one-question-at-a-time flow; it first asks "this computer or a server?" and only a server install gets the public-address question; done steps are skipped, every step has "Do this later"): `setupSeen`, wizard screens reusing existing forms, Run setup again. Check in a demo install
    (fresh) and in a migrated copy of an existing install (wizard must not appear).
-6. **Docs**: README (roles, Admin settings, what `.env` still needs), CHANGELOG, `.env.example` comments, in-app copy.
+6. **Docs** (built 2026-12-03): README (roles, Admin settings, what `.env` still needs), CHANGELOG, `.env.example` comments, in-app copy.
 
 All existing `scripts/test-*.mjs` must still pass after each phase.
 
