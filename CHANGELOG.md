@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.1.0
+
+- Roles: the company role "Owner" is now **Manager**. The install has one **Owner** (the person who set it up), plus optional **Sudo admins** and **Admins**. Existing admins and owners are moved over automatically; nobody loses access.
+- Protections: nobody can remove or demote the Owner, a company keeps at least one Manager, Managers can't remove someone who runs the server, and a company that holds an admin can't be deleted.
+- Settings has three tabs: General, Account and Admin. Admin (for server admins) lists every company with its Twilio, email, Gmail and AI status, and lets admins add, rename, delete and **open** companies, manage admins and hand over ownership.
+- Opening a company lets an admin work inside it as its Manager, with a line at the top and a way back. Incoming calls never ring a visiting admin.
+- Admin → Server: set the public address and the Google (Gmail) app in the app instead of `.env`. No restart needed; `.env` values still work as fallbacks.
+- Setup wizard: after creating an account (and for every new company), a one-question-at-a-time guide connects Twilio, email, Gmail and AI. It asks whether Open Dialer runs on this computer or a server first. Every step can be skipped; **Run setup again** is in Settings → Setup. Companies that existed before never see it on their own.
+- Real page addresses: `/leads`, `/dashboard/<campaign>`, `/settings/general/email` and so on instead of `#leads`. Old `#` links still work.
+
 ## 1.0.2
 
 - Email and text composer rebuilt like Gmail: docked window with minimize and full screen, From (Gmail send-as aliases; shown locked with a note when Gmail isn't connected), To with Cc and Bcc, and a formatting bar (font, size, bold, italic, underline, colour, alignment, lists, indent, links). Formatted emails are sent as HTML, cleaned on the server.

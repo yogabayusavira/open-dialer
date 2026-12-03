@@ -27,6 +27,8 @@ import {
   LogOut,
   Phone,
   PhoneCall,
+  Pencil,
+  Globe,
   Plus,
   Search,
   ShieldCheck,
@@ -196,12 +198,23 @@ type State = {
   ai?: { provider?: string; model?: string; hint?: string; ready: boolean };
   voicemails?: Recording[];
   me: Member;
-  workspace: { id: string; name: string };
+  workspace: { id: string; name: string; setupSeen?: boolean };
   team: Member[];
   emailReady?: boolean;
-  companies?: { id: string; name: string; people: Member[] }[];
+  // Set while a server admin works inside a company they opened from Admin settings.
+  acting?: { id: string; home: string } | null;
 };
-type Member = { id: string; name: string; role: "owner" | "caller"; email?: string; pending?: boolean; admin?: boolean };
+// Opening a company (or going back) swaps every piece of data on screen, so start the app fresh on its dashboard.
+async function switchCompany(id: string | null) {
+  await api(id ? "/api/admin/open" : "/api/admin/close", { method: "POST", body: JSON.stringify(id ? { id } : {}) });
+  window.location.assign("/home");
+}
+// role is stored as "owner" (shown as Manager) so older builds can share the data; serverRole is who runs the install.
+type Member = { id: string; name: string; role: "owner" | "caller"; email?: string; pending?: boolean; serverRole?: "owner" | "sudo" | "admin"; home?: string };
+const serverRoleLabels = { owner: "Owner", sudo: "Sudo admin", admin: "Admin" } as const;
+const serverRanks = { admin: 1, sudo: 2, owner: 3 } as const;
+// Mirrors the server: people who run the install are only changed by a sudo admin or the Owner, and the Owner by nobody.
+const canManagePerson = (me: Member, member: Member) => !member.serverRole || (member.serverRole !== "owner" && (me.serverRole ? serverRanks[me.serverRole] : 0) >= 2);
 // What the server says after it makes a sign-in link: emailed, or the link to pass on yourself.
 type LinkResult = { emailed?: boolean; link?: string; emailError?: string };
 type NumberOption = { sid: string; number: string; label: string };
@@ -215,7 +228,19 @@ const themes = [
   { value: "cubes", label: "PlayStation", icon: Grid3x3, shot: "/appearance-cubes.webp", note: "Light pages over white cubes, blue accents and a cube-lit sidebar." },
 ] as const;
 type CallingRegion = { campaign: string; kind: "state" | "zone"; value: string };
-type SettingsArea = "general" | "account";
+type SettingsArea = "general" | "account" | "admin";
+// Which pages each Settings tab can show, for reading /settings/<tab>/<page> from the address.
+const settingsPages: Record<SettingsArea, SettingsPage[]> = {
+  general: ["setup", "roadmap", "costs", "audio", "numbers", "incoming", "booking", "ai", "email", "team", "fields", "logs"],
+  account: ["setup", "roadmap", "audio", "profile", "appearance", "logs", "privacy", "about"],
+  admin: ["companies", "admins", "server"],
+};
+function settingsFromPath(me: { role: string; serverRole?: string }): { area: SettingsArea; page: SettingsPage } | null {
+  const [screen, area, page] = window.location.pathname.slice(1).split("/") as [string, SettingsArea, SettingsPage];
+  if (screen !== "settings" || !settingsPages[area]?.includes(page)) return null;
+  if ((area === "general" && me.role !== "owner") || (area === "admin" && !me.serverRole)) return null;
+  return { area, page };
+}
 type SettingsPage =
   | "audio"
   | "incoming"
@@ -230,6 +255,8 @@ type SettingsPage =
   | "email"
   | "costs"
   | "companies"
+  | "admins"
+  | "server"
   | "setup"
   | "roadmap"
   | "appearance"
@@ -838,7 +865,7 @@ function Login({ onSignedIn }: { onSignedIn: () => void }) {
       <form className="login-card" onSubmit={submit} key={mode}>
         <Brand />
         <h1>{forgot ? "Reset your password" : "Sign in"}</h1>
-        <p>{forgot ? "Enter your email and we'll send you a link to choose a new password." : "Sign in with your email and password. New here? Ask your company's owner for an invite."}</p>
+        <p>{forgot ? "Enter your email and we'll send you a link to choose a new password." : "Sign in with your email and password. New here? Ask your company's manager for an invite."}</p>
         <label>Email<input name="email" type="email" autoComplete="email" required /></label>
         {!forgot && (
           <>
@@ -917,33 +944,42 @@ function Brand() {
   );
 }
 
-function hashParts() {
-  const [page = "", lead = ""] = window.location.hash.slice(1).split("/");
+// Screens live at real paths (/leads, /dashboard/<lead>, /settings/admin/companies). Links from before used #leads;
+// those still work and are rewritten once. Invite and reset links stay #welcome/<token>: what follows # never reaches
+// the server or a proxy's logs.
+if (window.location.hash.length > 1 && !window.location.hash.startsWith("#welcome/")) window.history.replaceState(null, "", `/${window.location.hash.slice(1)}`);
+function pathParts() {
+  const [page = "", lead = ""] = window.location.pathname.slice(1).split("/");
   return { page, lead: lead ? decodeURIComponent(lead) : null };
 }
-function screenFromHash(): Screen {
-  return (Object.keys(screenHashes) as Screen[]).find((key) => screenHashes[key] === hashParts().page) || "home";
+function welcomeFromHash() {
+  return window.location.hash.startsWith("#welcome/") ? decodeURIComponent(window.location.hash.slice("#welcome/".length)) : null;
+}
+function screenFromPath(): Screen {
+  return (Object.keys(screenHashes) as Screen[]).find((key) => screenHashes[key] === pathParts().page) || "home";
 }
 
 function App() {
-  const [screen, setScreen] = useState<Screen>(screenFromHash);
+  const [screen, setScreen] = useState<Screen>(screenFromPath);
   const [localSetup, setLocalSetup] = useState(() => { try { return localStorage.getItem("open-dialer-local-setup") === "yes"; } catch { return false; } });
   const changeLocalSetup = (local: boolean) => { setLocalSetup(local); try { localStorage.setItem("open-dialer-local-setup", local ? "yes" : "no"); } catch { /* private mode */ } };
-  const [selectedId, setSelectedId] = useState<string | null>(() => hashParts().page === "dashboard" ? hashParts().lead : null);
+  const [selectedId, setSelectedId] = useState<string | null>(() => pathParts().page === "dashboard" ? pathParts().lead : null);
   useEffect(() => {
-    const hash = `#${screenHashes[screen]}${screen === "queue" && selectedId ? `/${encodeURIComponent(selectedId)}` : ""}`;
-    if (window.location.hash === hash) return;
+    // Settings keeps its own tab and page in the path (/settings/admin/companies).
+    if (screen === "settings" && pathParts().page === "settings") return;
+    const path = `/${screenHashes[screen]}${screen === "queue" && selectedId ? `/${encodeURIComponent(selectedId)}` : ""}`;
+    if (window.location.pathname === path) return;
     // Switching leads replaces the entry so Back goes to the previous screen, not through every lead.
-    if (window.location.hash && hashParts().page !== screenHashes[screen]) window.history.pushState(null, "", hash);
-    else window.history.replaceState(null, "", hash);
+    if (window.location.pathname !== "/" && pathParts().page !== screenHashes[screen]) window.history.pushState(null, "", path);
+    else window.history.replaceState(null, "", path);
   }, [screen, selectedId]);
   useEffect(() => {
     const onBack = () => {
       // An invite or reset link opened in a tab that already has the app.
-      if (hashParts().page === "welcome") return setWelcomeToken(hashParts().lead);
-      setScreen(screenFromHash());
-      const lead = hashParts().lead;
-      if (lead) setSelectedId(lead);
+      if (welcomeFromHash()) return setWelcomeToken(welcomeFromHash());
+      setScreen(screenFromPath());
+      const lead = pathParts().lead;
+      if (lead && pathParts().page === "dashboard") setSelectedId(lead);
     };
     window.addEventListener("popstate", onBack);
     return () => window.removeEventListener("popstate", onBack);
@@ -970,11 +1006,13 @@ function App() {
   const lastStartedCall = useRef<{ leadId: string; callId: string; startedAt: number; campaign: string } | null>(null);
   const [editLead, setEditLead] = useState<Lead | null>(null);
   // Settings opens on this page when set (the Dashboard's Setup button opens Setup); the key remounts it there.
-  const [settingsPage, setSettingsPage] = useState<{ page: SettingsPage; key: number } | null>(() => hashParts().page === "settings" && hashParts().lead === "email" ? { page: "email", key: Date.now() } : null);
+  const [settingsPage, setSettingsPage] = useState<{ page: SettingsPage; key: number } | null>(null);
   const openSetup = () => { setSettingsPage({ page: "setup", key: Date.now() }); setScreen("settings"); };
+  // "auto": shown if this company hasn't seen the setup wizard; "open": opened again from Settings → Setup.
+  const [wizard, setWizard] = useState<"auto" | "open" | "closed">("auto");
   const [tourAt, setTourAt] = useState<number | null>(null);
   const [needsLogin, setNeedsLogin] = useState(false);
-  const [welcomeToken, setWelcomeToken] = useState(() => (hashParts().page === "welcome" ? hashParts().lead : null));
+  const [welcomeToken, setWelcomeToken] = useState(welcomeFromHash);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [appearance, setAppearance] = useState<Appearance>(() => { const saved = localStorage.getItem("open-dialer-theme"); return saved === "dark" || saved === "cubes" ? saved : "light"; });
 
@@ -1348,7 +1386,7 @@ function App() {
       <Welcome
         token={welcomeToken}
         onDone={() => {
-          window.history.replaceState(null, "", "#home");
+          window.history.replaceState(null, "", "/home");
           setWelcomeToken(null);
           setNeedsLogin(false);
           setScreen("home");
@@ -1432,8 +1470,40 @@ function App() {
     if (first) setSelectedId(first.id);
     setScreen("queue");
   };
+  const settingsProps = {
+    onTour: setTourAt,
+    localSetup,
+    onLocalSetup: changeLocalSetup,
+    appearance,
+    onTheme: setAppearance,
+    onOpenLead: (id: string) => { setSelectedId(id); setScreen("queue"); },
+    fullState: state,
+    me: state.me,
+    workspace: state.workspace,
+    team: state.team,
+    emailReady: Boolean(state.emailReady),
+    onSignOut: signOut,
+    connection: state.connection,
+    bookingUrl: state.settings?.bookingUrl || "",
+    ai: state.ai,
+    campaignSettings: state.campaignSettings || {},
+    leads: state.leads,
+    fields: state.settings?.fields,
+    onRefresh: refresh,
+    onNotice: setNotice,
+    incomingActive: Boolean(incoming || activeCall),
+    onOpenCalls: () => { setCallsView("incoming"); setScreen("calls"); },
+    onRunSetup: () => setWizard("open"),
+  };
+  // A new company's manager (or an admin who opened it) gets the setup wizard once.
+  const showWizard = wizard === "open" || (wizard === "auto" && state.workspace.setupSeen === false && state.me.role === "owner");
+  const closeWizard = () => {
+    setWizard("closed");
+    if (state.workspace.setupSeen === false) void api("/api/workspace", { method: "PATCH", body: JSON.stringify({ setupSeen: true }) }).then(refresh, () => undefined);
+  };
   return (
     <main className="app-shell">
+      {showWizard && <SetupWizard state={state} local={localSetup} onLocal={changeLocalSetup} onRefresh={refresh} onClose={closeWizard} />}
       <aside className="sidebar">
         <Brand />
         <div className="workspace-label">Workspace</div>
@@ -1480,6 +1550,13 @@ function App() {
         </div>
       </aside>
       <section className="workbench">
+        {state.acting && (
+          <div className="acting-line" role="status">
+            <Building2 size={16} aria-hidden="true" />
+            <span>You're in <b>{state.workspace.name}</b> as an admin, with its manager's access.</span>
+            <button type="button" className="text-link" onClick={() => void switchCompany(null).catch((error) => setNotice(error instanceof Error ? error.message : "Couldn't go back."))}>Back to {state.acting.home}</button>
+          </div>
+        )}
         {screen !== "queue" && <header className="topbar page-enter" key={`header-${screen}`}>
           <div>
             <p className="date-line">Workspace</p>
@@ -1717,33 +1794,7 @@ function App() {
           />
         )}
         {screen === "settings" && (
-          <Settings
-            key={settingsPage?.key}
-            initialPage={settingsPage?.page}
-            onTour={setTourAt}
-            localSetup={localSetup}
-            onLocalSetup={changeLocalSetup}
-            appearance={appearance}
-            onTheme={setAppearance}
-            onOpenLead={(id) => { setSelectedId(id); setScreen("queue"); }}
-            fullState={state}
-            me={state.me}
-            workspace={state.workspace}
-            team={state.team}
-            emailReady={Boolean(state.emailReady)}
-            companies={state.companies || []}
-            onSignOut={signOut}
-            connection={state.connection}
-            bookingUrl={state.settings?.bookingUrl || ""}
-            ai={state.ai}
-            campaignSettings={state.campaignSettings || {}}
-            leads={state.leads}
-            fields={state.settings?.fields}
-            onRefresh={refresh}
-            onNotice={setNotice}
-            incomingActive={Boolean(incoming || activeCall)}
-            onOpenCalls={() => { setCallsView("incoming"); setScreen("calls"); }}
-          />
+          <Settings key={settingsPage?.key} initialPage={settingsPage?.page} {...settingsProps} />
         )}
         </div>
       </section>
@@ -3223,8 +3274,8 @@ function LeadList({
           {team.length > 1 && (
             <select className="lead-bulk-assign" value="" aria-label="Assign the selected leads" onChange={(event) => { const value = event.target.value; if (value) void onAssign(picked.map((lead) => lead.id), value === "none" ? "" : value).then((done) => done && setChecked(new Set())); }}>
               <option value="">Assign to…</option>
-              {team.map((member) => <option key={member.id} value={member.id}>{member.name}{member.role === "owner" ? " (owner)" : ""}</option>)}
-              <option value="none">No one (owners only)</option>
+              {team.map((member) => <option key={member.id} value={member.id}>{member.name}{member.role === "owner" ? " (manager)" : ""}</option>)}
+              <option value="none">No one (managers only)</option>
             </select>
           )}
           <button type="button" className="toolbar-button" onClick={() => exportLeads(picked, "open-dialer-selected-leads.csv")}>Export selected</button>
@@ -5819,8 +5870,8 @@ function setupSteps(state: State, localSetup: boolean): SetupStep[] {
   const firstCall: SetupStep = { done: realCalls.length > 0, title: "Make your first call", body: "Pick a campaign and press Start calling. The lead's details and script sit under the phone number; hover any detail and click the pin to keep it at the top for the whole campaign. After the call, log the outcome and the next lead comes up on its own.", target: "queue", action: "Open Dialer", screen: "queue", spot: "start-calling" };
   if (state.me.role !== "owner")
     return [
-      { done: Boolean(state.connection?.selectedNumber), title: "Calling is set up for you", body: "Your company's owner connects Twilio and the number leads see. If calls don't start, ask them to finish setup.", target: null, action: "" },
-      { done: state.leads.length > 0, title: "Get your leads", body: "You see the leads your owner assigns to you, here on the Leads page. If it's empty, ask them to assign some.", target: "leads", action: "Open Leads", spot: "nav-leads" },
+      { done: Boolean(state.connection?.selectedNumber), title: "Calling is set up for you", body: "Your company's manager connects Twilio and the number leads see. If calls don't start, ask them to finish setup.", target: null, action: "" },
+      { done: state.leads.length > 0, title: "Get your leads", body: "You see the leads your manager assigns to you, here on the Leads page. If it's empty, ask them to assign some.", target: "leads", action: "Open Leads", spot: "nav-leads" },
       { done: true, title: "Use a headset", body: "Calls play through this browser. Allow the microphone when your browser asks, and use a headset so the lead doesn't hear an echo. Your password lives in Settings → Account → Profile.", target: null, action: "" },
       firstCall,
     ];
@@ -5846,13 +5897,12 @@ function setupSteps(state: State, localSetup: boolean): SetupStep[] {
 
 // Settings → Email: the click-by-click Google Cloud setup for Connect Gmail. Always available (open until set up),
 // so the feature is never hidden behind missing server settings.
-function GmailSetupGuide({ configured }: { configured: boolean }) {
-  const callback = `${window.location.origin}/api/gmail/callback`;
+function GmailSetupGuide({ configured, callback = `${window.location.origin}/api/gmail/callback` }: { configured: boolean; callback?: string }) {
   const link = (href: string, label: string) => <a className="settings-link" href={href} target="_blank" rel="noreferrer">{label} <ExternalLink size={12} aria-hidden="true" /></a>;
   return (
     <details className="settings-help gmail-guide" open={!configured}>
       <summary>{configured ? "How the Gmail connection was set up" : "Set up the Gmail connection (about 10 minutes, once)"}</summary>
-      <p>{configured ? "The server already has its Google settings. These steps are here for reference or to set it up again." : "The server owner does this once in Google Cloud. After that, anyone with owner access can press Connect Gmail."}</p>
+      <p>{configured ? "The server already has its Google app. These steps are here for reference or to set it up again." : "A server admin does this once in Google Cloud. After that, each company's manager can press Connect Gmail."}</p>
       <ol>
         <li><b>Open Google Cloud.</b> Go to {link("https://console.cloud.google.com/", "console.cloud.google.com")} and sign in with the Google account that will own the setup.</li>
         <li><b>Create a new project.</b> At the top left, next to the "Google Cloud" logo, click the project picker button (it shows your current project name or "Select a project"). In the window that opens, click <b>New project</b> at the top right, name it <code>Open Dialer</code>, and click <b>Create</b>. When it's ready, open the same picker again and make sure <b>Open Dialer</b> is the selected project.</li>
@@ -5870,10 +5920,7 @@ function GmailSetupGuide({ configured }: { configured: boolean }) {
         <li><b>Add yourself as a test user.</b> Still in Google Auth Platform (to get back: <b>APIs &amp; Services</b> → <b>OAuth consent screen</b>, or search "Google Auth Platform"), open <b>Audience</b> in the left menu. Leave the app in <b>Testing</b> (don't click Publish app). Scroll to <b>Test users</b>, click <b>+ Add users</b>, type the exact Gmail address you'll connect, and click <b>Save</b>. Skip this and Google shows "Access blocked: Open Dialer has not completed the Google verification process" (Error 403: access_denied).</li>
         <li><b>Create the OAuth client.</b> In the left menu open <b>Clients</b> → <b>Create client</b>. Application type: <b>Web application</b>. Name: <code>Open Dialer</code>. Under <b>Authorized redirect URIs</b> click <b>Add URI</b> and paste exactly <code>{callback}</code>. Click <b>Create</b>.</li>
         <li><b>Copy the keys.</b> Google shows a <b>Client ID</b> and <b>Client secret</b>. Copy both now (or download the JSON); the secret may only be shown once.</li>
-        <li><b>Give them to Open Dialer.</b> Add these lines to the <code>.env</code> file in the Open Dialer folder (or the server's environment settings when hosted):
-          <pre>{`GMAIL_CLIENT_ID=your client ID\nGMAIL_CLIENT_SECRET=your client secret\nGMAIL_REDIRECT_URI=${callback}`}</pre>
-        </li>
-        <li><b>Restart Open Dialer</b> so it reads the new settings, then come back here and press <b>Connect Gmail</b>.</li>
+        <li><b>Give them to Open Dialer.</b> A server admin pastes both into <b>Settings → Admin → Server → Gmail app</b> and saves. No restart needed. Then press <b>Connect Gmail</b> in Settings → Email.</li>
         <li><b>Allow access.</b> Pick the Gmail account you added as a test user. Google warns "Google hasn't verified this app": click <b>Continue</b>. Tick both permissions (send email, and read email so replies reach Unibox) and click <b>Continue</b>. You land back here with the Gmail tab marked <b>Connected</b>, and the email window's From line becomes a dropdown of your Gmail send-as addresses.</li>
       </ol>
       <p><b>"Access blocked" or Error 403?</b> The Gmail address isn't in <b>Audience → Test users</b> yet (or was added a moment ago: wait a minute and press Connect Gmail again).</p>
@@ -5923,7 +5970,7 @@ function Roadmap() {
 }
 
 // The checklist (Settings → Setup): what's done, plus the guided tour, from the start or from any step.
-function SetupChecklist({ state, onTour, local, onLocal }: { state: State; onTour: (step: number) => void; local: boolean; onLocal: (local: boolean) => void }) {
+function SetupChecklist({ state, onTour, local, onLocal, onRunSetup }: { state: State; onTour: (step: number) => void; local: boolean; onLocal: (local: boolean) => void; onRunSetup?: () => void }) {
   const steps = setupSteps(state, local);
   const required = steps.filter((step) => !step.optional);
   const done = required.filter((step) => step.done).length;
@@ -5935,6 +5982,7 @@ function SetupChecklist({ state, onTour, local, onLocal }: { state: State; onTou
           <h2>Setup</h2>
           <p>{done === required.length ? "Everything you need is set up. Take the tour any time for a refresher." : "Each step ticks itself off once it's finished."}</p>
           <button type="button" className="primary-button setup-guide__tour" onClick={() => onTour(Math.max(0, steps.findIndex((step) => !step.done)))}><Play size={16} aria-hidden="true" /> {done === required.length ? "Take the tour" : "Continue with the tour"}</button>
+          {onRunSetup && <button type="button" className="quiet-button setup-guide__again" onClick={onRunSetup}>Run setup again</button>}
         </div>
         <div className="setup-ring" style={{ "--pct": `${Math.round((done / required.length) * 100)}%` } as CSSProperties} role="img" aria-label={`${done} of ${required.length} required steps done`}>
           <b>{done}/{required.length}</b><small>required</small>
@@ -6135,12 +6183,170 @@ function AudioSettings() {
   </section>;
 }
 
+// First-time setup for a new company, one question at a time. Each answer saves through the same requests as
+// Settings, anything already set up is skipped, and every question can wait. Closing or finishing marks the company
+// as having seen it; Settings → Setup → Run setup again brings it back.
+type WizardStep = "welcome" | "where" | "address" | "twilio" | "sid" | "token" | "number" | "email" | "resendKey" | "resendFrom" | "gmail" | "googleApp" | "googleId" | "googleSecret" | "ai" | "aiKey" | "done";
+const wizardStepKey = "open-dialer-setup-step";
+function SetupWizard({ state, local, onLocal, onRefresh, onClose }: { state: State; local: boolean; onLocal: (local: boolean) => void; onRefresh: () => Promise<unknown>; onClose: () => void }) {
+  const me = state.me;
+  // Connecting Gmail leaves for Google and comes back; pick up where it left off.
+  const [step, setStep] = useState<WizardStep>(() => { try { return (sessionStorage.getItem(wizardStepKey) as WizardStep) || "welcome"; } catch { return "welcome"; } });
+  const [history, setHistory] = useState<WizardStep[]>([]);
+  const [value, setValue] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  // Answers kept between questions until they're saved together.
+  const draft = useRef<{ sid?: string; token?: string; resendKey?: string; googleId?: string; provider?: string }>({});
+  const [numbers, setNumbers] = useState<NumberOption[]>([]);
+  const [server, setServer] = useState<ServerInfo | null>(null);
+  useEffect(() => { try { sessionStorage.setItem(wizardStepKey, step); } catch { /* private mode */ } }, [step]);
+  useEffect(() => { if (me.serverRole) void api<ServerInfo>("/api/admin/server").then(setServer, () => undefined); }, [me.serverRole]);
+  const twilioDone = Boolean(state.connection?.selectedNumber);
+  const emailDone = Boolean(state.email?.saved);
+  const gmailDone = Boolean(state.gmail);
+  const aiDone = Boolean(state.ai?.ready);
+  // The questions in order; a question shows only when it still has something to ask.
+  const order: [WizardStep, boolean][] = [
+    ["welcome", true], ["where", true],
+    ["address", !local && Boolean(me.serverRole) && Boolean(server) && !server?.publicUrl],
+    ["twilio", !twilioDone], ["sid", !twilioDone], ["token", !twilioDone], ["number", !twilioDone],
+    ["email", !emailDone], ["resendKey", !emailDone], ["resendFrom", !emailDone],
+    ["gmail", !gmailDone && Boolean(state.gmailConfigured)],
+    ["googleApp", !gmailDone && !state.gmailConfigured], ["googleId", !gmailDone && !state.gmailConfigured && Boolean(me.serverRole)], ["googleSecret", !gmailDone && !state.gmailConfigured && Boolean(me.serverRole)],
+    ["ai", !aiDone], ["aiKey", !aiDone],
+    ["done", true],
+  ];
+  const shown = order.filter(([, show]) => show).map(([id]) => id);
+  const go = (next: WizardStep) => { setHistory((list) => [...list, step]); setStep(next); setValue(""); setError(""); };
+  // The next question after `from` that still applies; `skip` jumps past a whole group ("Do this later").
+  const nextAfter = (from: WizardStep, skipTo?: WizardStep) => {
+    const all = order.map(([id]) => id);
+    const start = skipTo ? all.indexOf(skipTo) : all.indexOf(from) + 1;
+    return order.slice(start).find(([, show]) => show)?.[0] || "done";
+  };
+  const back = () => { const previous = history[history.length - 1]; if (!previous) return; setHistory(history.slice(0, -1)); setStep(previous); setValue(""); setError(""); };
+  const save = async (work: () => Promise<unknown>, then: WizardStep) => {
+    setBusy(true);
+    setError("");
+    try { await work(); await onRefresh(); go(then); } catch (cause) { setError(cause instanceof Error ? cause.message : "That didn't work."); } finally { setBusy(false); }
+  };
+  const finish = () => { try { sessionStorage.removeItem(wizardStepKey); } catch { /* private mode */ } onClose(); };
+  const later: Partial<Record<WizardStep, WizardStep>> = { address: "twilio", twilio: "email", sid: "email", token: "email", number: "email", email: "gmail", resendKey: "gmail", resendFrom: "gmail", gmail: "ai", googleApp: "ai", googleId: "ai", googleSecret: "ai", ai: "done", aiKey: "done" };
+  const skip = () => go(nextAfter(step, later[step]));
+  const typed = value.trim();
+  // What "OK" (or Enter) does on each typed question.
+  const submit = () => {
+    if (busy) return;
+    if (step === "address") return void save(() => api("/api/admin/server/url", { method: "PUT", body: JSON.stringify({ publicUrl: typed }) }), nextAfter(step));
+    if (step === "sid") { if (!/^AC[0-9a-f]{32}$/i.test(typed)) return setError("An Account SID starts with AC and has 34 characters."); draft.current.sid = typed; return go("token"); }
+    if (step === "token") return void (async () => {
+      setBusy(true); setError("");
+      try {
+        const result = await api<{ numbers: NumberOption[] }>("/api/twilio/validate", { method: "POST", body: JSON.stringify({ accountSid: draft.current.sid, authToken: typed }) });
+        draft.current.token = typed;
+        setNumbers(result.numbers);
+        go("number");
+      } catch (cause) { setError(cause instanceof Error ? cause.message : "Twilio didn't accept those."); } finally { setBusy(false); }
+    })();
+    if (step === "resendKey") { if (!/^re_\w+/.test(typed)) return setError("A Resend API key starts with re_."); draft.current.resendKey = typed; return go("resendFrom"); }
+    if (step === "resendFrom") return void save(() => api("/api/email/settings", { method: "PUT", body: JSON.stringify({ key: draft.current.resendKey, from: typed }) }), nextAfter(step));
+    if (step === "googleId") { if (!/\.apps\.googleusercontent\.com$/.test(typed)) return setError("The Client ID ends in .apps.googleusercontent.com."); draft.current.googleId = typed; return go("googleSecret"); }
+    if (step === "googleSecret") return void save(() => api("/api/admin/server/gmail", { method: "PUT", body: JSON.stringify({ clientId: draft.current.googleId, secret: typed }) }), "gmail");
+    if (step === "aiKey") return void save(() => api("/api/ai/settings", { method: "PUT", body: JSON.stringify({ provider: draft.current.provider, model: aiModels[draft.current.provider || "groq"], key: typed }) }), "done");
+  };
+  const connectGmail = () => void (async () => {
+    setBusy(true); setError("");
+    try { sessionStorage.setItem(wizardStepKey, nextAfter("gmail", "ai")); const result = await api<{ url: string }>("/api/gmail/start", { method: "POST" }); window.location.assign(result.url); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : "Couldn't start Gmail."); setBusy(false); }
+  })();
+  useEffect(() => {
+    const keys = (event: globalThis.KeyboardEvent) => { if (event.key === "Escape") finish(); };
+    document.addEventListener("keydown", keys);
+    return () => document.removeEventListener("keydown", keys);
+  }, []);
+  const link = (href: string, label: string) => <a href={href} target="_blank" rel="noreferrer">{label} <ExternalLink size={14} aria-hidden="true" /></a>;
+  const choice = (label: string, hint: string, onPick: () => void) => <button type="button" className="wizard-choice" onClick={onPick} disabled={busy}><b>{label}</b><small>{hint}</small></button>;
+  const input = (props: { label: string; placeholder?: string; type?: string; mono?: boolean }) => <input className={`wizard-input${props.mono ? " is-mono" : ""}`} aria-label={props.label} value={value} onChange={(event) => setValue(event.target.value)} placeholder={props.placeholder} type={props.type || "text"} autoComplete="off" spellCheck={false} autoFocus />;
+  // Each question: title, a line of help, and its answer.
+  const questions: Record<WizardStep, { title: ReactNode; help?: ReactNode; body?: ReactNode; typed?: boolean; noLater?: boolean }> = {
+    welcome: { title: <>Let's set up {state.workspace.name}.</>, help: "A few questions, one at a time. Each one takes a minute, and anything can wait until later.", body: <button type="button" className="primary-button wizard-ok" onClick={() => go(nextAfter("welcome"))} autoFocus>Start <ArrowRight size={18} aria-hidden="true" /></button>, noLater: true },
+    where: { title: "Where is Open Dialer running?", help: "This changes a few of the steps. You can change it later in Settings → Setup.", noLater: true, body: <div className="wizard-choices">
+      {choice("On this computer", "Running on your own PC or Mac. Incoming calls work while this computer and its tunnel are on.", () => { onLocal(true); go(nextAfter("where")); })}
+      {choice("On a server", "Hosted online (Dokploy, a VPS…). Always on, reachable at its own web address.", () => { onLocal(false); go(nextAfter("where")); })}
+    </div> },
+    address: { title: "What's this server's web address?", help: "The address you type to open Open Dialer, like https://dialer.yourcompany.com. Sign-in links, incoming calls and Gmail use it.", body: input({ label: "Public address", placeholder: "https://dialer.yourcompany.com", type: "url", mono: true }), typed: true },
+    twilio: { title: "Do you have a Twilio account?", help: <>Open Dialer calls and texts through your own Twilio account and phone number. You pay Twilio directly, usually a cent or two a minute.</>, body: <div className="wizard-choices">
+      {choice("Yes, I have one", "You'll need its Account SID and Auth Token.", () => go("sid"))}
+      {choice("Not yet", "Create a free trial, buy a number, then come back.", () => window.open("https://www.twilio.com/try-twilio", "_blank", "noreferrer"))}
+    </div> },
+    sid: { title: "Paste your Twilio Account SID.", help: <>On your {link("https://console.twilio.com/", "Twilio Console")} home page, under Account Info. It starts with AC.</>, body: input({ label: "Account SID", placeholder: "AC…", mono: true }), typed: true },
+    token: { title: "Now your Auth Token.", help: "Right under the Account SID (click Show). It's checked with Twilio now, encrypted, and never shown again.", body: input({ label: "Auth Token", type: "password", mono: true }), typed: true },
+    number: { title: "Which number should leads see?", help: numbers.length ? "Your calls and texts come from this number." : <>This Twilio account has no number that can make calls. {link("https://console.twilio.com/us1/develop/phone-numbers/manage/search", "Buy one in Twilio")}, then go back and try again.</>, body: <div className="wizard-choices is-list">
+      {numbers.map((item) => choice(item.number, item.label, () => void save(() => api("/api/twilio/connection", { method: "POST", body: JSON.stringify({ accountSid: draft.current.sid, authToken: draft.current.token, number: item }) }), nextAfter("number"))))}
+    </div> },
+    email: { title: "Send invites and password resets by email?", help: <>With Resend, your team gets their invite and reset links by email. Without it, you copy each link and send it yourself. {local ? "Works the same on this computer." : ""}</>, body: <div className="wizard-choices">
+      {choice("Yes, set up Resend", "Free for up to 3,000 emails a month. Needs a domain you own.", () => go("resendKey"))}
+    </div> },
+    resendKey: { title: "Paste your Resend API key.", help: <>In {link("https://resend.com/api-keys", "Resend → API Keys")}, create a key with sending access. It starts with re_.</>, body: input({ label: "Resend API key", placeholder: "re_…", type: "password", mono: true }), typed: true },
+    resendFrom: { title: "Who should the emails come from?", help: <>A name and an address on a domain you verified in {link("https://resend.com/domains", "Resend → Domains")}.</>, body: input({ label: "Sender", placeholder: `${me.name} <${me.name.split(" ")[0].toLowerCase()}@yourcompany.com>` }), typed: true },
+    gmail: { title: "Email leads from your Gmail?", help: "Connect a Gmail inbox to send emails to leads from it, and see their replies in Unibox. Google will ask you to allow it.", body: <div className="wizard-choices">
+      {choice("Connect Gmail", "Opens Google, then brings you back here.", connectGmail)}
+    </div> },
+    googleApp: me.serverRole
+      ? { title: "Gmail needs a Google app first.", help: <>Once per server: create an OAuth client in {link("https://console.cloud.google.com/", "Google Cloud")} (Settings → Email has the full steps), and add this as an Authorized redirect URI:<code className="wizard-code">{server?.redirect || `${window.location.origin}/api/gmail/callback`}</code></>, body: <button type="button" className="primary-button wizard-ok" onClick={() => go("googleId")}>I have the Client ID <ArrowRight size={18} aria-hidden="true" /></button> }
+      : { title: "Gmail isn't set up on this server yet.", help: "Your server admin adds a Google app once. After that, connect Gmail in Settings → Email.", body: <button type="button" className="primary-button wizard-ok" onClick={() => go(nextAfter("googleApp", "ai"))}>Continue <ArrowRight size={18} aria-hidden="true" /></button>, noLater: true },
+    googleId: { title: "Paste the Google Client ID.", help: "It ends in .apps.googleusercontent.com.", body: input({ label: "Google Client ID", placeholder: "1234567890-abc.apps.googleusercontent.com", mono: true }), typed: true },
+    googleSecret: { title: "And the Client secret.", help: "Stored encrypted for the whole server. Every company uses this app to connect its own Gmail.", body: input({ label: "Google Client secret", placeholder: "GOCSPX-…", type: "password", mono: true }), typed: true },
+    ai: { title: "Turn on AI?", help: "Cleans up script variables and summarizes calls. Optional, and both choices have a free tier.", body: <div className="wizard-choices">
+      {choice("Groq", "Fast, free tier. Get a key at console.groq.com.", () => { draft.current.provider = "groq"; go("aiKey"); })}
+      {choice("OpenRouter", "Many models, some free. Get a key at openrouter.ai.", () => { draft.current.provider = "openrouter"; go("aiKey"); })}
+    </div> },
+    aiKey: { title: `Paste your ${draft.current.provider === "openrouter" ? "OpenRouter" : "Groq"} API key.`, help: <>From {draft.current.provider === "openrouter" ? link("https://openrouter.ai/keys", "openrouter.ai/keys") : link("https://console.groq.com/keys", "console.groq.com/keys")}. It's tested once, then stored encrypted.</>, body: input({ label: "AI API key", type: "password", mono: true }), typed: true },
+    done: { title: "You're ready to call.", noLater: true, help: local ? "Remember: on this computer, keep Open Dialer and its tunnel running to receive calls and texts." : "Anything you skipped is in Settings, and Settings → Setup shows what's left.", body: <>
+      <ul className="wizard-summary">
+        {([["Phone (Twilio)", twilioDone, "twilio"], ["Email invites (Resend)", emailDone || Boolean(state.email?.envFallback), "email"], ["Gmail", gmailDone, state.gmailConfigured ? "gmail" : "googleApp"], ["AI", aiDone, "ai"]] as [string, boolean, WizardStep][]).map(([label, ok, target]) => (
+          <li key={label}><span className={`status status--${ok ? "good" : "quiet"}`}>{ok ? <Check size={12} aria-hidden="true" /> : <Minus size={12} aria-hidden="true" />}{ok ? "Set up" : "Later"}</span><b>{label}</b>{!ok && <button type="button" className="text-link" onClick={() => go(target)}>Set it up now</button>}</li>
+        ))}
+      </ul>
+      <button type="button" className="primary-button wizard-ok" onClick={finish} autoFocus>Start using Open Dialer <ArrowRight size={18} aria-hidden="true" /></button>
+    </> },
+  };
+  const question = questions[step];
+  const position = Math.max(0, shown.indexOf(step));
+  return (
+    <div className="setup-wizard" role="dialog" aria-modal="true" aria-label={`Set up ${state.workspace.name}`}>
+      <div className="setup-wizard__progress" role="progressbar" aria-valuemin={0} aria-valuemax={shown.length - 1} aria-valuenow={position} aria-label="Setup progress"><span style={{ width: `${(position / Math.max(1, shown.length - 1)) * 100}%` }} /></div>
+      <header className="setup-wizard__bar">
+        <span className="brand-logo" role="img" aria-label="Open Dialer" />
+        <button type="button" className="text-link" onClick={finish}>{step === "done" ? "Close" : "Finish later"}</button>
+      </header>
+      <form className="setup-wizard__question" key={step} onSubmit={(event) => { event.preventDefault(); if (question.typed) submit(); }}>
+        {step !== "welcome" && step !== "done" && <span className="setup-wizard__count">{position} <ArrowRight size={14} aria-hidden="true" /></span>}
+        <h1>{question.title}</h1>
+        {question.help && <p className="setup-wizard__help">{question.help}</p>}
+        {question.body}
+        {error && <p className="form-error" role="alert">{error}</p>}
+        {question.typed && (
+          <div className="setup-wizard__ok">
+            <button type="submit" className="primary-button wizard-ok" disabled={busy || !typed}>{busy ? "Checking…" : "OK"} {!busy && <Check size={18} aria-hidden="true" />}</button>
+            <small>or press <kbd>Enter</kbd></small>
+          </div>
+        )}
+        <div className="setup-wizard__nav">
+          {history.length > 0 && <button type="button" className="text-link" onClick={back}>Back</button>}
+          {!question.noLater && later[step] && <button type="button" className="text-link" onClick={skip}>Do this later</button>}
+        </div>
+      </form>
+    </div>
+  );
+}
+
 function Settings({
   me,
   workspace,
   team,
   emailReady,
-  companies,
   onSignOut,
   connection,
   bookingUrl,
@@ -6160,8 +6366,11 @@ function Settings({
   onOpenLead,
   incomingActive,
   onOpenCalls,
+  onRunSetup,
 }: {
   initialPage?: SettingsPage;
+  // Opens the setup wizard again (Settings → Setup).
+  onRunSetup?: () => void;
   onTour: (step: number) => void;
   localSetup: boolean;
   onLocalSetup: (local: boolean) => void;
@@ -6178,7 +6387,6 @@ function Settings({
   workspace: { id: string; name: string };
   team: Member[];
   emailReady: boolean;
-  companies: { id: string; name: string; people: Member[] }[];
   onSignOut: () => void;
   connection: Connection | null;
   bookingUrl: string;
@@ -6194,8 +6402,16 @@ function Settings({
   const [answerOn, setAnswerOn] = useState<"browser" | "voip" | "sim">(usesAppPhone(connection) ? "browser" : connection!.bridgeNumber!.startsWith("sip:") ? "voip" : "sim");
   const [bridgeNumber, setBridgeNumber] = useState(usesAppPhone(connection) ? "" : (connection?.bridgeNumber || "").replace(/^sip:/i, ""));
   const owner = me.role === "owner";
-  const [area, setArea] = useState<SettingsArea>(owner ? "general" : "account");
-  const [page, setPage] = useState<SettingsPage>(initialPage || (owner ? "numbers" : "profile"));
+  const fromPath = initialPage ? null : settingsFromPath(me);
+  const [area, setArea] = useState<SettingsArea>(fromPath?.area || (initialPage && settingsPages.admin.includes(initialPage) ? "admin" : owner ? "general" : "account"));
+  const [page, setPage] = useState<SettingsPage>(fromPath?.page || initialPage || (owner ? "numbers" : "profile"));
+  useEffect(() => {
+    const path = `/settings/${area}/${page}`;
+    if (window.location.pathname === path) return;
+    // Arriving from another screen adds a history entry; moving between settings pages replaces it.
+    if (pathParts().page === "settings") window.history.replaceState(null, "", path);
+    else window.history.pushState(null, "", path);
+  }, [area, page]);
   const validate = async (event: FormEvent) => {
     event.preventDefault();
     setBusy(true);
@@ -6279,17 +6495,20 @@ function Settings({
       { title: "Costs", items: [{ id: "costs", label: "Features & costs", icon: ChartColumn }] },
       { title: "Calling", items: [{ id: "audio", label: "Audio", icon: Volume2 }, { id: "numbers", label: "Phone numbers", icon: Phone }, { id: "incoming", label: "Incoming calls and texts", icon: Phone }, { id: "booking", label: "Booking link", icon: CalendarPlus }] },
       { title: "Integrations", items: [{ id: "ai", label: "AI", icon: Sparkles }, { id: "email", label: "Email", icon: Mail }] },
-      { title: "Workspace", items: [{ id: "team", label: "Team", icon: Users }, { id: "fields", label: "Custom fields", icon: SlidersHorizontal }, { id: "logs", label: "Logs", icon: ClipboardList }, ...(me.admin ? [{ id: "companies" as const, label: "Companies", icon: Building2 }] : [])] },
+      { title: "Workspace", items: [{ id: "team", label: "Team", icon: Users }, { id: "fields", label: "Custom fields", icon: SlidersHorizontal }, { id: "logs", label: "Logs", icon: ClipboardList }] },
     ],
     account: [
       ...(owner ? [] : [{ title: "Getting started", items: [{ id: "setup" as const, label: "Setup", icon: BadgeCheck }, { id: "roadmap" as const, label: "Roadmap", icon: Workflow }] }]),
       { title: "Account", items: [...(owner ? [] : [{ id: "audio" as const, label: "Audio", icon: Volume2 }]), { id: "profile", label: "Profile", icon: UserRound }, { id: "appearance", label: "Appearance", icon: appearance === "dark" ? Moon : Sun }, ...(owner ? [] : [{ id: "logs" as const, label: "Logs", icon: ClipboardList }]), { id: "privacy", label: "Privacy", icon: ShieldCheck }, { id: "about", label: "About", icon: BadgeCheck }] },
     ],
+    // Only for people who run this server (any server role), whatever their role in their own company.
+    admin: [{ title: "Admin", items: [{ id: "companies", label: "Companies", icon: Building2 }, { id: "admins", label: "Admins", icon: ShieldCheck }, { id: "server", label: "Server", icon: Globe }] }],
   };
+  const areas: SettingsArea[] = [...(owner ? ["general" as const] : []), "account", ...(me.serverRole ? ["admin" as const] : [])];
   return (
     <section className="settings-page">
       <div className="settings-tabs" role="tablist" aria-label="Settings sections">
-        {((owner ? ["general", "account"] : ["account"]) as SettingsArea[]).map((item) => (
+        {areas.map((item) => (
           <button key={item} type="button" role="tab" aria-selected={area === item} className={area === item ? "is-active" : ""} onClick={() => selectPage(item, sections[item][0].items[0].id)}>
             {item}
           </button>
@@ -6307,7 +6526,7 @@ function Settings({
           ))}
         </aside>
         <div className="settings-content">
-        {page === "audio" ? <AudioSettings /> : page === "setup" ? <SetupChecklist state={fullState} onTour={onTour} local={localSetup} onLocal={onLocalSetup} /> : page === "incoming" ? <IncomingSettings state={fullState} onRefresh={onRefresh} onNotice={onNotice} incomingActive={incomingActive} onOpenCalls={onOpenCalls} localSetup={localSetup} /> : page === "roadmap" ? <Roadmap /> : page === "appearance" ? (
+        {page === "audio" ? <AudioSettings /> : page === "setup" ? <SetupChecklist state={fullState} onTour={onTour} local={localSetup} onLocal={onLocalSetup} onRunSetup={owner ? onRunSetup : undefined} /> : page === "incoming" ? <IncomingSettings state={fullState} onRefresh={onRefresh} onNotice={onNotice} incomingActive={incomingActive} onOpenCalls={onOpenCalls} localSetup={localSetup} /> : page === "roadmap" ? <Roadmap /> : page === "appearance" ? (
           <section className="settings-panel appearance-page">
             <span className="panel-kicker">Account</span>
             <h2>Appearance</h2>
@@ -6500,7 +6719,7 @@ function Settings({
       </article>
           </section>
         ) : (
-          <SettingsPanel page={page} fullState={fullState} onOpen={(next) => setPage(next)} me={me} workspace={workspace} team={team} emailReady={emailReady} companies={companies} onSignOut={onSignOut} connection={connection} onNotice={onNotice} bookingUrl={bookingUrl} ai={ai} campaignSettings={campaignSettings} leads={leads} savedFields={fields} onRefresh={onRefresh} />
+          <SettingsPanel page={page} fullState={fullState} onOpen={(next) => setPage(next)} me={me} workspace={workspace} team={team} emailReady={emailReady} onSignOut={onSignOut} connection={connection} onNotice={onNotice} bookingUrl={bookingUrl} ai={ai} campaignSettings={campaignSettings} leads={leads} savedFields={fields} onRefresh={onRefresh} />
         )}
         </div>
       </div>
@@ -6919,7 +7138,6 @@ function SettingsPanel({
   workspace,
   team,
   emailReady,
-  companies,
   onSignOut,
   connection,
   onNotice,
@@ -6941,7 +7159,6 @@ function SettingsPanel({
   workspace: { id: string; name: string };
   team: Member[];
   emailReady: boolean;
-  companies: { id: string; name: string; people: Member[] }[];
   onSignOut: () => void;
   connection: Connection | null;
   onNotice: (message: string) => void;
@@ -7001,7 +7218,9 @@ function SettingsPanel({
   if (page === "costs") return <CostsSettings state={fullState} onOpen={onOpen} onRefresh={onRefresh} onNotice={onNotice} />;
   if (page === "email") return <EmailSettings email={fullState.email} gmail={fullState.gmail} gmailConfigured={Boolean(fullState.gmailConfigured)} onRefresh={onRefresh} onNotice={onNotice} />;
   if (page === "team") return <TeamSettings me={me} workspace={workspace} team={team} emailReady={emailReady} onRefresh={onRefresh} onNotice={onNotice} />;
-  if (page === "companies") return <CompaniesSettings companies={companies} emailReady={emailReady} onRefresh={onRefresh} onNotice={onNotice} />;
+  if (page === "companies") return <CompaniesSettings me={me} workspace={workspace} emailReady={emailReady} onNotice={onNotice} />;
+  if (page === "server") return <ServerSettings onNotice={onNotice} />;
+  if (page === "admins") return <AdminsSettings me={me} onRefresh={onRefresh} onNotice={onNotice} />;
   if (page === "fields") {
     return (
       <section className="settings-panel">
@@ -7097,17 +7316,17 @@ function TeamSettings({ me, workspace, team, emailReady, onRefresh, onNotice }: 
         <input value={company} onChange={(event) => setCompany(event.target.value)} aria-label="Company name" required />
         <button className="quiet-button" type="submit" disabled={company.trim() === workspace.name}>Save name</button>
       </form>
-      <p>Owners see every lead and change settings. Callers only see the leads you assign to them on the Leads page.</p>
+      <p>Managers see every lead and change settings. Callers only see the leads you assign to them on the Leads page.</p>
       <ul className="team-list">
         {team.map((member) => (
           <li key={member.id}>
             <span className="account-summary__avatar"><img src={`https://api.dicebear.com/7.x/notionists/svg?seed=${encodeURIComponent(member.id)}`} alt="" /></span>
-            <span><b>{member.name}{member.id === me.id ? " (you)" : ""}</b><small>{member.email}{member.pending ? " · invite not accepted yet" : ""}</small></span>
-            {member.id === me.id ? <em>{member.role === "owner" ? "Owner" : "Caller"}</em> : (
+            <span><b>{member.name}{member.id === me.id ? " (you)" : ""}</b><small>{member.email}{member.pending ? " · invite not accepted yet" : ""}{member.serverRole ? ` · ${serverRoleLabels[member.serverRole]} of this Open Dialer` : ""}</small></span>
+            {member.id === me.id || !canManagePerson(me, member) ? <em>{member.role === "owner" ? "Manager" : "Caller"}</em> : (
               <>
-                <select value={member.role} aria-label={`${member.name}'s role`} onChange={(event) => void run(() => api(`/api/team/${member.id}`, { method: "PATCH", body: JSON.stringify({ role: event.target.value }) }), () => `${member.name} is now ${event.target.value === "owner" ? "an owner" : "a caller"}.`)}>
+                <select value={member.role} aria-label={`${member.name}'s role`} onChange={(event) => void run(() => api(`/api/team/${member.id}`, { method: "PATCH", body: JSON.stringify({ role: event.target.value }) }), () => `${member.name} is now ${event.target.value === "owner" ? "a manager" : "a caller"}.`)}>
                   <option value="caller">Caller</option>
-                  <option value="owner">Owner</option>
+                  <option value="owner">Manager</option>
                 </select>
                 <button type="button" className="text-link" onClick={() => sendLink(member)}>{member.pending ? "Resend invite" : "Send reset link"}</button>
                 <button type="button" className="text-link danger-link" onClick={() => remove(member)}>Remove</button>
@@ -7122,50 +7341,341 @@ function TeamSettings({ me, workspace, team, emailReady, onRefresh, onNotice }: 
       <form className="settings-form team-add" onSubmit={(event) => void add(event)}>
         <label>Name<input name="name" autoComplete="off" required /></label>
         <label>Email<input name="email" type="email" autoComplete="off" required /></label>
-        <label>Role<select name="role" defaultValue="caller"><option value="caller">Caller</option><option value="owner">Owner</option></select></label>
+        <label>Role<select name="role" defaultValue="caller"><option value="caller">Caller</option><option value="owner">Manager</option></select></label>
         <button className="primary-button" type="submit"><Mail size={16} aria-hidden="true" /> Send invite</button>
       </form>
     </section>
   );
 }
 
-// App admins only: every company on this server, and inviting a new one (its owner gets the invite).
-function CompaniesSettings({ companies, emailReady, onRefresh, onNotice }: { companies: { id: string; name: string; people: Member[] }[]; emailReady: boolean; onRefresh: () => Promise<unknown>; onNotice: (message: string) => void }) {
+// Admin settings. Anyone with a server role: every company on this server, its status, and adding, renaming or deleting one.
+type AdminCompany = { id: string; name: string; people: Member[]; twilio: boolean; email: boolean; gmail: boolean; ai: boolean };
+function useAdminCompanies(onNotice: (message: string) => void) {
+  const [companies, setCompanies] = useState<AdminCompany[] | null>(null);
+  const load = () => api<{ companies: AdminCompany[] }>("/api/admin/companies").then((result) => setCompanies(result.companies)).catch((error) => onNotice(error instanceof Error ? error.message : "Couldn't load the companies."));
+  useEffect(() => { void load(); }, []);
+  return [companies, load] as const;
+}
+// The "…" menu at the end of an admin row. Closes on a pick, a click elsewhere, or Escape.
+function RowMenu({ label, children }: { label: string; children: (close: () => void) => ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const away = (event: PointerEvent) => { if (!box.current?.contains(event.target as Node)) setOpen(false); };
+    const escape = (event: globalThis.KeyboardEvent) => { if (event.key === "Escape") setOpen(false); };
+    document.addEventListener("pointerdown", away);
+    document.addEventListener("keydown", escape);
+    return () => { document.removeEventListener("pointerdown", away); document.removeEventListener("keydown", escape); };
+  }, [open]);
+  return (
+    <div className="row-menu" ref={box}>
+      <button type="button" className="icon-button" aria-label={label} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}><MoreHorizontal size={18} aria-hidden="true" /></button>
+      {open && <div className="row-menu__list" role="menu">{children(() => setOpen(false))}</div>}
+    </div>
+  );
+}
+function SetupChip({ on, label }: { on: boolean; label: string }) {
+  return <span className={`status status--${on ? "good" : "quiet"} setup-chip`} aria-label={`${label} ${on ? "set up" : "not set up"}`}>{on ? <Check size={12} aria-hidden="true" /> : <Minus size={12} aria-hidden="true" />}{label}</span>;
+}
+function CompaniesSettings({ me, workspace, emailReady, onNotice }: { me: Member; workspace: { id: string; name: string }; emailReady: boolean; onNotice: (message: string) => void }) {
+  const [companies, load] = useAdminCompanies(onNotice);
   const [issued, setIssued] = useState<{ who: string; link: string } | null>(null);
-  const add = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const form = event.currentTarget;
+  const [adding, setAdding] = useState(false);
+  const [search, setSearch] = useState("");
+  const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
+  const run = async <T,>(work: () => Promise<T>, done: (result: T) => string) => {
     try {
-      const result = await api<{ user: Member } & LinkResult>("/api/companies", { method: "POST", body: JSON.stringify(Object.fromEntries(new FormData(form))) });
-      setIssued(result.link ? { who: result.user.name, link: result.link } : null);
-      form.reset();
-      await onRefresh();
-      onNotice(linkNotice(result, result.user.name, result.user.email || "", "Owner invite"));
+      const result = await work();
+      await load();
+      onNotice(done(result));
+      return true;
     } catch (error) {
-      onNotice(error instanceof Error ? error.message : "Couldn't add that company.");
+      onNotice(error instanceof Error ? error.message : "That didn't work.");
+      return false;
     }
   };
+  const add = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const fields = Object.fromEntries(new FormData(form));
+    void run(async () => {
+      const result = await api<{ user: Member } & LinkResult>("/api/companies", { method: "POST", body: JSON.stringify(fields) });
+      setIssued(result.link ? { who: result.user.name, link: result.link } : null);
+      form.reset();
+      setAdding(false);
+      return result;
+    }, (result) => linkNotice(result, result.user.name, result.user.email || "", "Manager invite"));
+  };
+  const resend = (person: Member) => void run(async () => {
+    const result = await api<{ user: Member } & LinkResult>("/api/admin/people/link", { method: "POST", body: JSON.stringify({ id: person.id }) });
+    setIssued(result.link ? { who: person.name, link: result.link } : null);
+    return result;
+  }, (result) => linkNotice(result, person.name, person.email || "", "New invite"));
+  const remove = (company: AdminCompany) => {
+    const typed = window.prompt(`Delete ${company.name}? This removes its leads, calls, recordings, messages, scripts, automations, voicemails and its ${company.people.length} ${company.people.length === 1 ? "person" : "people"}. It can't be undone. Phone numbers stay in its Twilio account.\n\nType the company's name to delete it:`);
+    if (typed === null) return;
+    if (typed.trim() !== company.name) return onNotice("The name didn't match, so nothing was deleted.");
+    void run(() => api(`/api/admin/companies/${company.id}`, { method: "DELETE", body: JSON.stringify({ name: typed.trim() }) }), () => `${company.name} deleted.`);
+  };
+  const rename = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!renaming) return;
+    void run(() => api(`/api/admin/companies/${renaming.id}`, { method: "PATCH", body: JSON.stringify({ name: renaming.name }) }), () => "Company renamed.").then((ok) => { if (ok) setRenaming(null); });
+  };
+  const query = search.trim().toLowerCase();
+  const shown = (companies || []).filter((company) => !query || `${company.name} ${company.people.map((person) => `${person.name} ${person.email}`).join(" ")}`.toLowerCase().includes(query));
   return (
-    <section className="settings-panel">
+    <section className="settings-panel admin-page">
       <span className="panel-kicker">Admin</span>
-      <h2>Companies</h2>
-      <p>Each company has its own workspace. Nobody can see another company's leads, calls or scripts.</p>
-      <ul className="team-list">
-        {companies.map((company) => (
-          <li key={company.id}>
-            <span><b>{company.name}</b><small>{company.people.map((person) => `${person.name} (${person.role}${person.pending ? ", invited" : ""})`).join(", ") || "No one yet"}</small></span>
-          </li>
-        ))}
-      </ul>
+      <header className="admin-page__head">
+        <div>
+          <h2>Companies{companies ? <span className="admin-page__count">{companies.length}</span> : null}</h2>
+          <p>Each company has its own workspace. Its people only see their own company's leads, calls and scripts.</p>
+        </div>
+        {!adding && <button type="button" className="primary-button" onClick={() => setAdding(true)}><Plus size={16} aria-hidden="true" /> Add company</button>}
+      </header>
+      {adding && (
+        <form className="admin-add" onSubmit={add}>
+          <h3>Add a company</h3>
+          <p className="field-hint">{emailReady ? "The manager gets an email invite to set their password." : `Email isn't set up in ${workspace.name} yet, so you'll get a link to send the manager yourself.`}</p>
+          <div className="settings-form team-add">
+            <label>Company<input name="company" autoComplete="off" required autoFocus /></label>
+            <label>Manager's name<input name="name" autoComplete="off" required /></label>
+            <label>Manager's email<input name="email" type="email" autoComplete="off" required /></label>
+          </div>
+          <div className="admin-add__actions">
+            <button className="primary-button" type="submit"><Mail size={16} aria-hidden="true" /> Invite manager</button>
+            <button className="quiet-button" type="button" onClick={() => setAdding(false)}>Cancel</button>
+          </div>
+        </form>
+      )}
       {issued && <LinkCallout who={issued.who} link={issued.link} onClose={() => setIssued(null)} />}
-      <h3>Add a company</h3>
-      {!emailReady && <p className="field-hint">Email isn't set up on this server yet, so you'll get a link to send the owner yourself.</p>}
-      <form className="settings-form team-add" onSubmit={(event) => void add(event)}>
-        <label>Company<input name="company" autoComplete="off" required /></label>
-        <label>Owner's name<input name="name" autoComplete="off" required /></label>
-        <label>Owner's email<input name="email" type="email" autoComplete="off" required /></label>
-        <button className="primary-button" type="submit"><Mail size={16} aria-hidden="true" /> Invite owner</button>
+      {(companies?.length || 0) > 8 && <input className="admin-search" type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search companies or people" aria-label="Search companies" />}
+      {!companies ? <p className="field-hint">Loading companies…</p> : (
+        <div className="admin-table" role="table" aria-label="Companies">
+          <div className="admin-table__row admin-table__head admin-table__row--companies" role="row">
+            <span role="columnheader">Company</span><span role="columnheader">People</span><span role="columnheader">Set up</span><span role="columnheader"><span className="sr-only">Actions</span></span>
+          </div>
+          {shown.map((company) => {
+            const managers = company.people.filter((person) => person.role === "owner");
+            const waiting = managers.filter((person) => person.pending);
+            const hasAdmins = company.people.some((person) => person.serverRole);
+            const yours = company.id === (me.home || workspace.id);
+            const inside = company.id === workspace.id && !yours;
+            return (
+              <div key={company.id} className="admin-table__row admin-table__row--companies" role="row">
+                <div role="cell" className="admin-table__main">
+                  {renaming?.id === company.id ? (
+                    <form className="admin-rename" onSubmit={rename}>
+                      <input value={renaming.name} onChange={(event) => setRenaming({ id: company.id, name: event.target.value })} aria-label="Company name" required autoFocus onKeyDown={(event) => { if (event.key === "Escape") setRenaming(null); }} />
+                      <button className="quiet-button" type="submit" disabled={!renaming.name.trim() || renaming.name.trim() === company.name}>Save</button>
+                      <button className="text-link" type="button" onClick={() => setRenaming(null)}>Cancel</button>
+                    </form>
+                  ) : (
+                    <>
+                      <b>{company.name}{yours && <span className="status status--quiet">Your company</span>}{inside && <span className="status status--good">Open now</span>}</b>
+                      <small>{managers.length ? managers.map((person) => person.name).join(", ") : "No manager"}{waiting.length ? ` · ${waiting.length === managers.length ? "invite not accepted yet" : `${waiting.length} invite${waiting.length === 1 ? "" : "s"} waiting`}` : ""}</small>
+                    </>
+                  )}
+                </div>
+                <div role="cell" className="admin-table__num">{company.people.length}</div>
+                <div role="cell" className="admin-table__chips"><SetupChip on={company.twilio} label="Twilio" /><SetupChip on={company.email || company.gmail} label="Email" /><SetupChip on={company.ai} label="AI" /></div>
+                <div role="cell" className="admin-table__end">
+                  {!yours && !inside && <button type="button" className="quiet-button admin-open" aria-label={`Open ${company.name}`} onClick={() => void switchCompany(company.id).catch((error) => onNotice(error instanceof Error ? error.message : "Couldn't open that company."))}>Open</button>}
+                  <RowMenu label={`Actions for ${company.name}`}>
+                    {(close) => (
+                      <>
+                        <button type="button" role="menuitem" onClick={() => { close(); setRenaming({ id: company.id, name: company.name }); }}><Pencil size={15} aria-hidden="true" /> Rename</button>
+                        {waiting.map((person) => <button key={person.id} type="button" role="menuitem" onClick={() => { close(); resend(person); }}><Send size={15} aria-hidden="true" /> Resend invite{waiting.length > 1 ? ` to ${person.name}` : ""}</button>)}
+                        {hasAdmins
+                          ? <p>{yours ? "Your own company can't be deleted." : "Has admins, so it can't be deleted. Remove their admin role first."}</p>
+                          : <button type="button" role="menuitem" className="is-danger" onClick={() => { close(); remove(company); }}><Trash2 size={15} aria-hidden="true" /> Delete company…</button>}
+                      </>
+                    )}
+                  </RowMenu>
+                </div>
+              </div>
+            );
+          })}
+          {!shown.length && <p className="admin-table__empty">No company matches “{search.trim()}”.</p>}
+        </div>
+      )}
+    </section>
+  );
+}
+
+// Everyone who runs this server. Sudo admins and the Owner change admins; the Owner can hand the server to someone else.
+function AdminsSettings({ me, onRefresh, onNotice }: { me: Member; onRefresh: () => Promise<unknown>; onNotice: (message: string) => void }) {
+  const [companies, load] = useAdminCompanies(onNotice);
+  const [adding, setAdding] = useState(false);
+  const canChange = (me.serverRole ? serverRanks[me.serverRole] : 0) >= 2;
+  const run = async (work: () => Promise<unknown>, done: string) => {
+    try {
+      await work();
+      await Promise.all([load(), onRefresh()]);
+      onNotice(done);
+      return true;
+    } catch (error) {
+      onNotice(error instanceof Error ? error.message : "That didn't work.");
+      return false;
+    }
+  };
+  const people = (companies || []).flatMap((company) => company.people.map((person) => ({ ...person, company: company.name })));
+  const admins = people.filter((person) => person.serverRole).sort((a, b) => serverRanks[b.serverRole!] - serverRanks[a.serverRole!] || a.name.localeCompare(b.name));
+  const setRole = (person: { id?: string; email?: string; name?: string }, serverRole: "admin" | "sudo" | null) =>
+    run(() => api("/api/admin/people", { method: "PATCH", body: JSON.stringify({ ...(person.id ? { id: person.id } : { email: person.email }), serverRole }) }), serverRole ? `${person.name || person.email} is now ${serverRole === "sudo" ? "a sudo admin" : "an admin"}.` : `${person.name} is no longer an admin.`);
+  const transfer = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const id = String(new FormData(event.currentTarget).get("id") || "");
+    const next = people.find((person) => person.id === id);
+    if (!next || !window.confirm(`Make ${next.name} the Owner of this Open Dialer? You become a sudo admin, and only ${next.name} can hand it back.`)) return;
+    void run(() => api("/api/admin/transfer", { method: "POST", body: JSON.stringify({ id }) }), `${next.name} is now the Owner.`);
+  };
+  return (
+    <section className="settings-panel admin-page">
+      <span className="panel-kicker">Admin</span>
+      <header className="admin-page__head">
+        <div>
+          <h2>Admins{companies ? <span className="admin-page__count">{admins.length}</span> : null}</h2>
+          <p>Admins open every company, add, rename and delete companies, and change server settings. Sudo admins also add and remove admins.</p>
+        </div>
+        {canChange && !adding && <button type="button" className="primary-button" onClick={() => setAdding(true)}><ShieldCheck size={16} aria-hidden="true" /> Add admin</button>}
+      </header>
+      {adding && (
+        <form className="admin-add" onSubmit={(event) => { event.preventDefault(); const form = event.currentTarget; const fields = new FormData(form); void setRole({ email: String(fields.get("email")) }, fields.get("serverRole") as "admin" | "sudo").then((ok) => { if (ok) { form.reset(); setAdding(false); } }); }}>
+          <h3>Add an admin</h3>
+          <p className="field-hint">They need an Open Dialer account already, in any company. They keep their place and role there.</p>
+          <div className="settings-form team-add">
+            <label>Email<input name="email" type="email" autoComplete="off" required autoFocus /></label>
+            <label>Role<select name="serverRole" defaultValue="admin"><option value="admin">Admin</option><option value="sudo">Sudo admin</option></select></label>
+          </div>
+          <div className="admin-add__actions">
+            <button className="primary-button" type="submit">Make admin</button>
+            <button className="quiet-button" type="button" onClick={() => setAdding(false)}>Cancel</button>
+          </div>
+        </form>
+      )}
+      {!canChange && <p className="field-hint">Only a sudo admin or the Owner can add or remove admins.</p>}
+      {!companies ? <p className="field-hint">Loading admins…</p> : (
+        <div className="admin-table" role="table" aria-label="Admins">
+          <div className="admin-table__row admin-table__head admin-table__row--admins" role="row">
+            <span role="columnheader">Person</span><span role="columnheader">Company</span><span role="columnheader">Role</span><span role="columnheader"><span className="sr-only">Actions</span></span>
+          </div>
+          {admins.map((person) => {
+            const locked = person.id === me.id || !canChange || person.serverRole === "owner";
+            return (
+              <div key={person.id} className="admin-table__row admin-table__row--admins" role="row">
+                <div role="cell" className="admin-table__person">
+                  <span className="account-summary__avatar"><img src={`https://api.dicebear.com/7.x/notionists/svg?seed=${encodeURIComponent(person.id)}`} alt="" /></span>
+                  <span className="admin-table__main"><b>{person.name}{person.id === me.id && <span className="status status--quiet">You</span>}</b><small>{person.email}{person.pending ? " · invite not accepted yet" : ""}</small></span>
+                </div>
+                <div role="cell" className="admin-table__muted">{person.company}</div>
+                <div role="cell">
+                  {locked ? <span className={`status status--${person.serverRole === "owner" ? "good" : "quiet"}`}>{serverRoleLabels[person.serverRole!]}</span> : (
+                    <select value={person.serverRole} aria-label={`${person.name}'s admin role`} onChange={(event) => void setRole(person, event.target.value as "admin" | "sudo")}>
+                      <option value="admin">Admin</option>
+                      <option value="sudo">Sudo admin</option>
+                    </select>
+                  )}
+                </div>
+                <div role="cell" className="admin-table__end">
+                  {!locked && (
+                    <RowMenu label={`Actions for ${person.name}`}>
+                      {(close) => <button type="button" role="menuitem" className="is-danger" onClick={() => { close(); if (window.confirm(`Take away ${person.name}'s admin role? They stay in ${person.company} as they are.`)) void setRole(person, null); }}><Trash2 size={15} aria-hidden="true" /> Remove admin role</button>}
+                    </RowMenu>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+      {me.serverRole === "owner" && (
+        <form className="admin-handover" onSubmit={transfer}>
+          <div>
+            <h3>Hand over ownership</h3>
+            <p>The new Owner must have signed in at least once. You become a sudo admin, and only they can hand it back.</p>
+          </div>
+          <div className="admin-handover__row">
+            <select name="id" defaultValue="" required aria-label="New Owner"><option value="" disabled>Pick a person</option>{people.filter((person) => person.id !== me.id && !person.pending).map((person) => <option key={person.id} value={person.id}>{person.name} · {person.company}</option>)}</select>
+            <button className="quiet-button" type="submit">Make Owner</button>
+          </div>
+        </form>
+      )}
+    </section>
+  );
+}
+
+// Settings that belong to the whole server, not one company: the address people reach it at, and the Google app
+// every company uses to connect Gmail. Saved here; values in .env are only the fallback.
+type ServerInfo = { publicUrl: string; publicUrlEnv: string; gmail: { clientId: string; saved: boolean; secretHint: string; env: boolean }; redirect: string };
+function ServerSettings({ onNotice }: { onNotice: (message: string) => void }) {
+  const [info, setInfo] = useState<ServerInfo | null>(null);
+  const [address, setAddress] = useState("");
+  const [clientId, setClientId] = useState("");
+  const [secret, setSecret] = useState("");
+  const [replacing, setReplacing] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const load = () => api<ServerInfo>("/api/admin/server").then((next) => { setInfo(next); setAddress(next.publicUrl); setClientId(next.gmail.clientId); setSecret(""); setReplacing(false); }).catch((error) => onNotice(error instanceof Error ? error.message : "Couldn't load the server settings."));
+  useEffect(() => { void load(); }, []);
+  const run = async (work: () => Promise<unknown>, done: string) => {
+    setBusy(true);
+    try { await work(); await load(); onNotice(done); } catch (error) { onNotice(error instanceof Error ? error.message : "That didn't work."); } finally { setBusy(false); }
+  };
+  if (!info) return <section className="settings-panel admin-page"><p className="field-hint">Loading server settings…</p></section>;
+  const askSecret = !info.gmail.saved || replacing;
+  return (
+    <section className="settings-panel admin-page">
+      <span className="panel-kicker">Admin</span>
+      <header className="admin-page__head">
+        <div>
+          <h2>Server</h2>
+          <p>Settings for this whole Open Dialer, shared by every company. Changes apply right away, no restart.</p>
+        </div>
+      </header>
+
+      <form className="admin-add server-block" onSubmit={(event) => { event.preventDefault(); void run(() => api("/api/admin/server/url", { method: "PUT", body: JSON.stringify({ publicUrl: address }) }), address.trim() ? "Public address saved. Twilio's incoming addresses update within a minute." : "Public address cleared."); }}>
+        <h3>Public address</h3>
+        <p className="field-hint">The web address people and Twilio use to reach this server. Sign-in links, incoming calls and Gmail all use it.</p>
+        <div className="server-block__row">
+          <input type="url" value={address} onChange={(event) => setAddress(event.target.value)} placeholder={info.publicUrlEnv || "https://dialer.example.com"} aria-label="Public address" spellCheck={false} />
+          <button className="primary-button" type="submit" disabled={busy || address.trim().replace(/\/+$/, "") === info.publicUrl}>Save</button>
+        </div>
+        {!info.publicUrl && <p className="field-hint">{info.publicUrlEnv ? <>Using <code>{info.publicUrlEnv}</code> from the server's .env file until you save one here.</> : "Not set. Links use the address in your browser, which only works on this computer."}</p>}
       </form>
+
+      <form className="admin-add server-block" onSubmit={(event) => { event.preventDefault(); void run(() => api("/api/admin/server/gmail", { method: "PUT", body: JSON.stringify({ clientId, secret }) }), "Google app saved. Companies can connect Gmail now."); }}>
+        <div className="server-block__title">
+          <h3>Gmail app</h3>
+          <span className={`status status--${info.gmail.saved || info.gmail.env ? "good" : "quiet"}`}>{info.gmail.saved ? "Saved" : info.gmail.env ? "From .env" : "Not set up"}</span>
+        </div>
+        <p className="field-hint">One Google app for the whole server. Each company then presses Connect Gmail in Settings → Email to link its own inbox.</p>
+        <label className="server-block__field">Redirect address<span className="field-hint">Paste this into Google Cloud under Authorized redirect URIs.</span>
+          <span className="server-block__row">
+            <input value={info.redirect} readOnly aria-label="Redirect address" />
+            <button type="button" className="quiet-button" onClick={() => void navigator.clipboard.writeText(info.redirect).then(() => setCopied(true))}>{copied ? "Copied" : "Copy"}</button>
+          </span>
+        </label>
+        <label className="server-block__field">Client ID<input value={clientId} onChange={(event) => setClientId(event.target.value)} placeholder="1234567890-abc.apps.googleusercontent.com" autoComplete="off" spellCheck={false} required /></label>
+        {askSecret ? (
+          <label className="server-block__field">Client secret<input type="password" value={secret} onChange={(event) => setSecret(event.target.value)} placeholder="GOCSPX-…" autoComplete="off" required={!info.gmail.saved} /></label>
+        ) : (
+          <div className="server-block__field"><span>Client secret</span><span className="server-block__saved">Saved, ends in {info.gmail.secretHint}<button type="button" className="text-link" onClick={() => setReplacing(true)}>Replace</button></span></div>
+        )}
+        <div className="admin-add__actions">
+          <button className="primary-button" type="submit" disabled={busy || !clientId.trim() || (askSecret && !secret.trim() && !info.gmail.saved) || (clientId.trim() === info.gmail.clientId && !secret.trim())}>Save Google app</button>
+          {info.gmail.saved && <button type="button" className="quiet-button" disabled={busy} onClick={() => { if (window.confirm(`Remove the saved Google app?${info.gmail.env ? " The one in .env takes over." : " Companies can't connect Gmail until a new one is added, and connected inboxes stop working."}`)) void run(() => api("/api/admin/server/gmail", { method: "DELETE" }), "Google app removed."); }}>Remove</button>}
+          {replacing && <button type="button" className="text-link" onClick={() => { setReplacing(false); setSecret(""); }}>Keep the saved secret</button>}
+        </div>
+        <GmailSetupGuide configured={info.gmail.saved || info.gmail.env} callback={info.redirect} />
+      </form>
+
+      <div className="admin-add server-block is-locked" aria-disabled="true">
+        <div className="server-block__title"><h3>Outlook app</h3><span className="status status--quiet">Soon</span></div>
+        <p className="field-hint">Connecting Outlook and Microsoft 365 inboxes is planned. It will be set up here, the same way as Gmail.</p>
+      </div>
     </section>
   );
 }
@@ -7187,7 +7697,7 @@ function ProfileSettings({ me, onRefresh, onNotice, onSignOut }: { me: Member; o
     <section className="settings-panel">
       <span className="panel-kicker">Account</span>
       <h2>Profile</h2>
-      <p>Signed in as <b>{me.email}</b>, {me.role === "owner" ? "owner" : "caller"}.</p>
+      <p>Signed in as <b>{me.email}</b>, {me.role === "owner" ? "manager" : "caller"}{me.serverRole ? `, and ${serverRoleLabels[me.serverRole]} of this Open Dialer` : ""}.</p>
       <form className="settings-form" onSubmit={(event) => { event.preventDefault(); void save({ name }, "Name saved."); }}>
         <label>Your name<input value={name} onChange={(event) => setName(event.target.value)} autoComplete="name" required /></label>
         <button className="primary-button" type="submit" disabled={name.trim() === me.name}>Save name</button>
