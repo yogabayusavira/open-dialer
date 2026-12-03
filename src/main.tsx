@@ -201,7 +201,12 @@ type State = {
   emailReady?: boolean;
   companies?: { id: string; name: string; people: Member[] }[];
 };
-type Member = { id: string; name: string; role: "owner" | "caller"; email?: string; pending?: boolean; admin?: boolean };
+// role is stored as "owner" (shown as Manager) so older builds can share the data; serverRole is who runs the install.
+type Member = { id: string; name: string; role: "owner" | "caller"; email?: string; pending?: boolean; serverRole?: "owner" | "sudo" | "admin" };
+const serverRoleLabels = { owner: "Owner", sudo: "Sudo admin", admin: "Admin" } as const;
+const serverRanks = { admin: 1, sudo: 2, owner: 3 } as const;
+// Mirrors the server: people who run the install are only changed by a sudo admin or the Owner, and the Owner by nobody.
+const canManagePerson = (me: Member, member: Member) => !member.serverRole || (member.serverRole !== "owner" && (me.serverRole ? serverRanks[me.serverRole] : 0) >= 2);
 // What the server says after it makes a sign-in link: emailed, or the link to pass on yourself.
 type LinkResult = { emailed?: boolean; link?: string; emailError?: string };
 type NumberOption = { sid: string; number: string; label: string };
@@ -3223,7 +3228,7 @@ function LeadList({
           {team.length > 1 && (
             <select className="lead-bulk-assign" value="" aria-label="Assign the selected leads" onChange={(event) => { const value = event.target.value; if (value) void onAssign(picked.map((lead) => lead.id), value === "none" ? "" : value).then((done) => done && setChecked(new Set())); }}>
               <option value="">Assign to…</option>
-              {team.map((member) => <option key={member.id} value={member.id}>{member.name}{member.role === "owner" ? " (owner)" : ""}</option>)}
+              {team.map((member) => <option key={member.id} value={member.id}>{member.name}{member.role === "owner" ? " (manager)" : ""}</option>)}
               <option value="none">No one (owners only)</option>
             </select>
           )}
@@ -6279,7 +6284,7 @@ function Settings({
       { title: "Costs", items: [{ id: "costs", label: "Features & costs", icon: ChartColumn }] },
       { title: "Calling", items: [{ id: "audio", label: "Audio", icon: Volume2 }, { id: "numbers", label: "Phone numbers", icon: Phone }, { id: "incoming", label: "Incoming calls and texts", icon: Phone }, { id: "booking", label: "Booking link", icon: CalendarPlus }] },
       { title: "Integrations", items: [{ id: "ai", label: "AI", icon: Sparkles }, { id: "email", label: "Email", icon: Mail }] },
-      { title: "Workspace", items: [{ id: "team", label: "Team", icon: Users }, { id: "fields", label: "Custom fields", icon: SlidersHorizontal }, { id: "logs", label: "Logs", icon: ClipboardList }, ...(me.admin ? [{ id: "companies" as const, label: "Companies", icon: Building2 }] : [])] },
+      { title: "Workspace", items: [{ id: "team", label: "Team", icon: Users }, { id: "fields", label: "Custom fields", icon: SlidersHorizontal }, { id: "logs", label: "Logs", icon: ClipboardList }, ...(me.serverRole ? [{ id: "companies" as const, label: "Companies", icon: Building2 }] : [])] },
     ],
     account: [
       ...(owner ? [] : [{ title: "Getting started", items: [{ id: "setup" as const, label: "Setup", icon: BadgeCheck }, { id: "roadmap" as const, label: "Roadmap", icon: Workflow }] }]),
@@ -7097,17 +7102,17 @@ function TeamSettings({ me, workspace, team, emailReady, onRefresh, onNotice }: 
         <input value={company} onChange={(event) => setCompany(event.target.value)} aria-label="Company name" required />
         <button className="quiet-button" type="submit" disabled={company.trim() === workspace.name}>Save name</button>
       </form>
-      <p>Owners see every lead and change settings. Callers only see the leads you assign to them on the Leads page.</p>
+      <p>Managers see every lead and change settings. Callers only see the leads you assign to them on the Leads page.</p>
       <ul className="team-list">
         {team.map((member) => (
           <li key={member.id}>
             <span className="account-summary__avatar"><img src={`https://api.dicebear.com/7.x/notionists/svg?seed=${encodeURIComponent(member.id)}`} alt="" /></span>
-            <span><b>{member.name}{member.id === me.id ? " (you)" : ""}</b><small>{member.email}{member.pending ? " · invite not accepted yet" : ""}</small></span>
-            {member.id === me.id ? <em>{member.role === "owner" ? "Owner" : "Caller"}</em> : (
+            <span><b>{member.name}{member.id === me.id ? " (you)" : ""}</b><small>{member.email}{member.pending ? " · invite not accepted yet" : ""}{member.serverRole ? ` · ${serverRoleLabels[member.serverRole]} of this Open Dialer` : ""}</small></span>
+            {member.id === me.id || !canManagePerson(me, member) ? <em>{member.role === "owner" ? "Manager" : "Caller"}</em> : (
               <>
-                <select value={member.role} aria-label={`${member.name}'s role`} onChange={(event) => void run(() => api(`/api/team/${member.id}`, { method: "PATCH", body: JSON.stringify({ role: event.target.value }) }), () => `${member.name} is now ${event.target.value === "owner" ? "an owner" : "a caller"}.`)}>
+                <select value={member.role} aria-label={`${member.name}'s role`} onChange={(event) => void run(() => api(`/api/team/${member.id}`, { method: "PATCH", body: JSON.stringify({ role: event.target.value }) }), () => `${member.name} is now ${event.target.value === "owner" ? "a manager" : "a caller"}.`)}>
                   <option value="caller">Caller</option>
-                  <option value="owner">Owner</option>
+                  <option value="owner">Manager</option>
                 </select>
                 <button type="button" className="text-link" onClick={() => sendLink(member)}>{member.pending ? "Resend invite" : "Send reset link"}</button>
                 <button type="button" className="text-link danger-link" onClick={() => remove(member)}>Remove</button>
@@ -7122,7 +7127,7 @@ function TeamSettings({ me, workspace, team, emailReady, onRefresh, onNotice }: 
       <form className="settings-form team-add" onSubmit={(event) => void add(event)}>
         <label>Name<input name="name" autoComplete="off" required /></label>
         <label>Email<input name="email" type="email" autoComplete="off" required /></label>
-        <label>Role<select name="role" defaultValue="caller"><option value="caller">Caller</option><option value="owner">Owner</option></select></label>
+        <label>Role<select name="role" defaultValue="caller"><option value="caller">Caller</option><option value="owner">Manager</option></select></label>
         <button className="primary-button" type="submit"><Mail size={16} aria-hidden="true" /> Send invite</button>
       </form>
     </section>
@@ -7140,7 +7145,7 @@ function CompaniesSettings({ companies, emailReady, onRefresh, onNotice }: { com
       setIssued(result.link ? { who: result.user.name, link: result.link } : null);
       form.reset();
       await onRefresh();
-      onNotice(linkNotice(result, result.user.name, result.user.email || "", "Owner invite"));
+      onNotice(linkNotice(result, result.user.name, result.user.email || "", "Manager invite"));
     } catch (error) {
       onNotice(error instanceof Error ? error.message : "Couldn't add that company.");
     }
@@ -7153,18 +7158,18 @@ function CompaniesSettings({ companies, emailReady, onRefresh, onNotice }: { com
       <ul className="team-list">
         {companies.map((company) => (
           <li key={company.id}>
-            <span><b>{company.name}</b><small>{company.people.map((person) => `${person.name} (${person.role}${person.pending ? ", invited" : ""})`).join(", ") || "No one yet"}</small></span>
+            <span><b>{company.name}</b><small>{company.people.map((person) => `${person.name} (${person.role === "owner" ? "manager" : "caller"}${person.pending ? ", invited" : ""})`).join(", ") || "No one yet"}</small></span>
           </li>
         ))}
       </ul>
       {issued && <LinkCallout who={issued.who} link={issued.link} onClose={() => setIssued(null)} />}
       <h3>Add a company</h3>
-      {!emailReady && <p className="field-hint">Email isn't set up on this server yet, so you'll get a link to send the owner yourself.</p>}
+      {!emailReady && <p className="field-hint">Email isn't set up on this server yet, so you'll get a link to send the manager yourself.</p>}
       <form className="settings-form team-add" onSubmit={(event) => void add(event)}>
         <label>Company<input name="company" autoComplete="off" required /></label>
-        <label>Owner's name<input name="name" autoComplete="off" required /></label>
-        <label>Owner's email<input name="email" type="email" autoComplete="off" required /></label>
-        <button className="primary-button" type="submit"><Mail size={16} aria-hidden="true" /> Invite owner</button>
+        <label>Manager's name<input name="name" autoComplete="off" required /></label>
+        <label>Manager's email<input name="email" type="email" autoComplete="off" required /></label>
+        <button className="primary-button" type="submit"><Mail size={16} aria-hidden="true" /> Invite manager</button>
       </form>
     </section>
   );
@@ -7187,7 +7192,7 @@ function ProfileSettings({ me, onRefresh, onNotice, onSignOut }: { me: Member; o
     <section className="settings-panel">
       <span className="panel-kicker">Account</span>
       <h2>Profile</h2>
-      <p>Signed in as <b>{me.email}</b>, {me.role === "owner" ? "owner" : "caller"}.</p>
+      <p>Signed in as <b>{me.email}</b>, {me.role === "owner" ? "manager" : "caller"}{me.serverRole ? `, and ${serverRoleLabels[me.serverRole]} of this Open Dialer` : ""}.</p>
       <form className="settings-form" onSubmit={(event) => { event.preventDefault(); void save({ name }, "Name saved."); }}>
         <label>Your name<input value={name} onChange={(event) => setName(event.target.value)} autoComplete="name" required /></label>
         <button className="primary-button" type="submit" disabled={name.trim() === me.name}>Save name</button>

@@ -331,7 +331,33 @@ async function writeState(state) {
 // Users and companies, kept in one record of their own. Passwords are stored only as scrypt hashes.
 async function readAccounts() {
   const stored = await readBlob("accounts");
-  return { users: Array.isArray(stored?.users) ? stored.users : [], workspaces: Array.isArray(stored?.workspaces) ? stored.workspaces : [] };
+  const accounts = { users: Array.isArray(stored?.users) ? stored.users : [], workspaces: Array.isArray(stored?.workspaces) ? stored.workspaces : [] };
+  giveServerRoles(accounts.users);
+  return accounts;
+}
+// Server roles (who runs this install): owner > sudo > admin. Accounts made before they existed only had `admin: true`
+// on the person who installed it: that person becomes the Owner. `role` stays "owner" | "caller" in storage (shown as
+// Manager / Caller) and `admin` stays in step, so an older build reading the same data still works.
+const serverRanks = { admin: 1, sudo: 2, owner: 3 };
+function giveServerRoles(users) {
+  for (const user of users) if (user.serverRole && !serverRanks[user.serverRole]) delete user.serverRole;
+  if (users.length && !users.some((user) => user.serverRole === "owner")) {
+    const byAge = [...users].sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
+    const first = byAge.find((user) => user.admin && !user.serverRole) || byAge.find((user) => user.workspace === legacyWorkspace && user.role === "owner");
+    if (first) first.serverRole = "owner";
+  }
+  for (const user of users) {
+    if (user.admin && !user.serverRole) user.serverRole = "admin";
+    if (user.serverRole) user.admin = true;
+  }
+}
+function serverRank(user) {
+  return serverRanks[user?.serverRole] || 0;
+}
+// Someone with a server role can only be changed or removed by a sudo admin or the Owner, and the Owner by nobody.
+function canManageServerPerson(actor, target) {
+  if (!serverRank(target)) return true;
+  return target.serverRole !== "owner" && serverRank(actor) >= serverRanks.sudo;
 }
 function updateAccounts(change) {
   return exclusive(async () => {
@@ -358,7 +384,7 @@ function cleanEmail(value) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && email.length <= 200 ? email : "";
 }
 function publicUser(user, withEmail = true) {
-  return { id: user.id, name: user.name, role: user.role, ...(withEmail ? { email: user.email, pending: !user.passwordHash } : {}), ...(user.admin ? { admin: true } : {}) };
+  return { id: user.id, name: user.name, role: user.role, ...(withEmail ? { email: user.email, pending: !user.passwordHash } : {}), ...(user.serverRole ? { serverRole: user.serverRole } : {}) };
 }
 // Sign-in links (invites and password resets) go in the URL; only their hash is stored.
 const linkLifetimeMs = { invite: 7 * 24 * 60 * 60 * 1000, reset: 60 * 60 * 1000 };
@@ -496,6 +522,10 @@ function currentUser() {
 }
 function isOwner() {
   return currentUser()?.role === "owner";
+}
+// A company role from a request: "manager" is the name people see, "owner" what's stored (older builds read it).
+function companyRole(value) {
+  return value === "manager" || value === "owner" ? "owner" : value === "caller" ? "caller" : "";
 }
 // Callers only see leads assigned to them; owners see the whole workspace.
 function canSee(lead) {
@@ -1714,7 +1744,7 @@ async function route(req, res, url) {
       const user = await updateAccounts((accounts) => {
         if (accounts.users.length) return false;
         if (!accounts.workspaces.some((item) => item.id === legacyWorkspace)) accounts.workspaces.push({ id: legacyWorkspace, name: company, createdAt: new Date().toISOString() });
-        const owner = { id: `user_${randomBytes(8).toString("hex")}`, email, name, role: "owner", admin: true, workspace: legacyWorkspace, passwordHash: hashPassword(body.password), sessionVersion: 0, createdAt: new Date().toISOString() };
+        const owner = { id: `user_${randomBytes(8).toString("hex")}`, email, name, role: "owner", serverRole: "owner", admin: true, workspace: legacyWorkspace, passwordHash: hashPassword(body.password), sessionVersion: 0, createdAt: new Date().toISOString() };
         accounts.users.push(owner);
         return owner;
       });
@@ -1741,7 +1771,7 @@ async function route(req, res, url) {
       const email = cleanEmail((await getBody(req)).email);
       const owner = (await readAccounts()).users.find((item) => item.email === email && item.passwordHash);
       if (owner) requestContext.getStore().ws = owner.workspace;
-      if (owner && !emailReady(await readState())) return json(res, 503, { error: "Email isn't set up yet. Ask your company's owner for a new sign-in link." });
+      if (owner && !emailReady(await readState())) return json(res, 503, { error: "Email isn't set up yet. Ask your company's manager for a new sign-in link." });
       const found = owner && await updateAccounts((accounts) => {
         const user = accounts.users.find((item) => item.email === email && item.passwordHash);
         return user ? { user: { ...user }, token: giveLink(user, "reset") } : false;
@@ -1788,15 +1818,15 @@ async function route(req, res, url) {
       ["POST", /^\/api\/gmail\/(start|sender)$/], ["GET", /^\/api\/gmail\/callback$/], ["DELETE", /^\/api\/gmail\/connection$/],
     ];
     if (!isOwner() && ownerOnly.some(([method, path]) => method === req.method && path.test(url.pathname)))
-      return json(res, 403, { error: "Only your company's owner can do that." });
+      return json(res, 403, { error: "Only your company's manager can do that." });
     // App admins (set on the account record) bring on new companies: a workspace plus an invited owner.
     if (url.pathname === "/api/companies" && req.method === "POST") {
-      if (!currentUser().admin) return json(res, 403, { error: "Only an Open Dialer admin can add companies." });
+      if (!serverRank(currentUser())) return json(res, 403, { error: "Only an Open Dialer admin can add companies." });
       const body = await getBody(req);
       const company = cleanText(body.company, 160);
       const name = cleanText(body.name, 120);
       const email = cleanEmail(body.email);
-      if (!company || !name || !email) return json(res, 400, { error: "Enter the company, the owner's name and a valid email." });
+      if (!company || !name || !email) return json(res, 400, { error: "Enter the company, the manager's name and a valid email." });
       const created = await updateAccounts((accounts) => {
         if (accounts.users.some((item) => item.email === email)) return false;
         const ws = `ws_${randomBytes(8).toString("hex")}`;
@@ -1842,7 +1872,7 @@ async function route(req, res, url) {
       if (!name || !email) return json(res, 400, { error: "Enter their name and a valid email address." });
       const created = await updateAccounts((accounts) => {
         if (accounts.users.some((item) => item.email === email)) return false;
-        const user = { id: `user_${randomBytes(8).toString("hex")}`, email, name, role: body.role === "owner" ? "owner" : "caller", workspace: currentWorkspace(), sessionVersion: 0, createdAt: new Date().toISOString() };
+        const user = { id: `user_${randomBytes(8).toString("hex")}`, email, name, role: companyRole(body.role) || "caller", workspace: currentWorkspace(), sessionVersion: 0, createdAt: new Date().toISOString() };
         const token = giveLink(user, "invite");
         accounts.users.push(user);
         return { user: { ...user }, token, company: accounts.workspaces.find((item) => item.id === currentWorkspace())?.name || "your team" };
@@ -1857,15 +1887,22 @@ async function route(req, res, url) {
       // sendLink: a fresh invite (not signed in yet) or a password reset link, by email when it's set up.
       let token = null;
       let company = "";
+      let refused = null;
+      const role = companyRole(body.role);
       const result = await updateAccounts((accounts) => {
         const user = accounts.users.find((item) => item.id === id && item.workspace === currentWorkspace());
         if (!user) return false;
+        // Includes sign-in links: whoever gets one for the Owner's account could take it over.
+        if (!canManageServerPerson(currentUser(), user)) { refused = [403, "This person runs the server. Ask an Open Dialer admin."]; return false; }
+        const managers = accounts.users.filter((item) => item.workspace === user.workspace && item.role === "owner");
+        if (user.role === "owner" && managers.length === 1 && (req.method === "DELETE" || role === "caller")) { refused = [400, "A company needs at least one manager. Make someone else a manager first."]; return false; }
         if (req.method === "DELETE") accounts.users = accounts.users.filter((item) => item !== user);
-        if (body.role === "owner" || body.role === "caller") user.role = body.role;
+        if (role) user.role = role;
         if (body.sendLink === true) token = giveLink(user, user.passwordHash ? "reset" : "invite");
         company = accounts.workspaces.find((item) => item.id === currentWorkspace())?.name || "your team";
         return { ...user };
       });
+      if (refused) return json(res, refused[0], { error: refused[1] });
       if (!result) return json(res, 404, { error: "That person isn't on your team." });
       if (req.method === "DELETE")
         // Their leads go back to the owner's unassigned pile.
@@ -1904,7 +1941,7 @@ async function route(req, res, url) {
         workspace: { id: me.workspace, name: accounts.workspaces.find((item) => item.id === me.workspace)?.name || "Workspace" },
         team: accounts.users.filter((item) => item.workspace === me.workspace).map((item) => publicUser(item, isOwner())),
         emailReady: emailReady(state),
-        ...(me.admin ? { companies: accounts.workspaces.map((ws) => ({ id: ws.id, name: ws.name, people: accounts.users.filter((item) => item.workspace === ws.id).map((item) => publicUser(item)) })) } : {}),
+        ...(serverRank(me) ? { companies: accounts.workspaces.map((ws) => ({ id: ws.id, name: ws.name, people: accounts.users.filter((item) => item.workspace === ws.id).map((item) => publicUser(item)) })) } : {}),
       });
     }
     if (url.pathname === "/api/leads" && req.method === "POST") {
