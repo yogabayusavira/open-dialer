@@ -182,7 +182,7 @@ Every other variable keeps working as a fallback; `.env.example` comments say "o
 
 ## Phases
 
-1. **Roles and protections** (built 2026-12-03 in `Y:\Git\open-dialer`, not committed): migration, `serverRole`, Manager rename (server + UI), protections. No new screens except
+1. **Roles and protections** (built 2026-12-03, commit 8f4e029): migration, `serverRole`, Manager rename (server + UI), protections. No new screens except
    the renamed labels. Tests: `scripts/test-roles.mjs` (migration from an old accounts blob, every row of the rank
    table, last-Manager rule, Owner untouchable, Manager can't touch server roles).
 2. **Admin settings: Companies and Admins** (built 2026-12-03; delete confirm uses a typed-name prompt, admin pages load from `GET /api/admin/companies`): list, add, rename, delete (with blob/state cleanup), admins page, transfer

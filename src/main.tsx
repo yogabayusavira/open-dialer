@@ -219,7 +219,7 @@ const themes = [
   { value: "cubes", label: "PlayStation", icon: Grid3x3, shot: "/appearance-cubes.webp", note: "Light pages over white cubes, blue accents and a cube-lit sidebar." },
 ] as const;
 type CallingRegion = { campaign: string; kind: "state" | "zone"; value: string };
-type SettingsArea = "general" | "account";
+type SettingsArea = "general" | "account" | "admin";
 type SettingsPage =
   | "audio"
   | "incoming"
@@ -843,7 +843,7 @@ function Login({ onSignedIn }: { onSignedIn: () => void }) {
       <form className="login-card" onSubmit={submit} key={mode}>
         <Brand />
         <h1>{forgot ? "Reset your password" : "Sign in"}</h1>
-        <p>{forgot ? "Enter your email and we'll send you a link to choose a new password." : "Sign in with your email and password. New here? Ask your company's owner for an invite."}</p>
+        <p>{forgot ? "Enter your email and we'll send you a link to choose a new password." : "Sign in with your email and password. New here? Ask your company's manager for an invite."}</p>
         <label>Email<input name="email" type="email" autoComplete="email" required /></label>
         {!forgot && (
           <>
@@ -5823,8 +5823,8 @@ function setupSteps(state: State, localSetup: boolean): SetupStep[] {
   const firstCall: SetupStep = { done: realCalls.length > 0, title: "Make your first call", body: "Pick a campaign and press Start calling. The lead's details and script sit under the phone number; hover any detail and click the pin to keep it at the top for the whole campaign. After the call, log the outcome and the next lead comes up on its own.", target: "queue", action: "Open Dialer", screen: "queue", spot: "start-calling" };
   if (state.me.role !== "owner")
     return [
-      { done: Boolean(state.connection?.selectedNumber), title: "Calling is set up for you", body: "Your company's owner connects Twilio and the number leads see. If calls don't start, ask them to finish setup.", target: null, action: "" },
-      { done: state.leads.length > 0, title: "Get your leads", body: "You see the leads your owner assigns to you, here on the Leads page. If it's empty, ask them to assign some.", target: "leads", action: "Open Leads", spot: "nav-leads" },
+      { done: Boolean(state.connection?.selectedNumber), title: "Calling is set up for you", body: "Your company's manager connects Twilio and the number leads see. If calls don't start, ask them to finish setup.", target: null, action: "" },
+      { done: state.leads.length > 0, title: "Get your leads", body: "You see the leads your manager assigns to you, here on the Leads page. If it's empty, ask them to assign some.", target: "leads", action: "Open Leads", spot: "nav-leads" },
       { done: true, title: "Use a headset", body: "Calls play through this browser. Allow the microphone when your browser asks, and use a headset so the lead doesn't hear an echo. Your password lives in Settings → Account → Profile.", target: null, action: "" },
       firstCall,
     ];
@@ -6196,7 +6196,7 @@ function Settings({
   const [answerOn, setAnswerOn] = useState<"browser" | "voip" | "sim">(usesAppPhone(connection) ? "browser" : connection!.bridgeNumber!.startsWith("sip:") ? "voip" : "sim");
   const [bridgeNumber, setBridgeNumber] = useState(usesAppPhone(connection) ? "" : (connection?.bridgeNumber || "").replace(/^sip:/i, ""));
   const owner = me.role === "owner";
-  const [area, setArea] = useState<SettingsArea>(owner ? "general" : "account");
+  const [area, setArea] = useState<SettingsArea>(initialPage === "companies" || initialPage === "admins" ? "admin" : owner ? "general" : "account");
   const [page, setPage] = useState<SettingsPage>(initialPage || (owner ? "numbers" : "profile"));
   const validate = async (event: FormEvent) => {
     event.preventDefault();
@@ -6282,17 +6282,19 @@ function Settings({
       { title: "Calling", items: [{ id: "audio", label: "Audio", icon: Volume2 }, { id: "numbers", label: "Phone numbers", icon: Phone }, { id: "incoming", label: "Incoming calls and texts", icon: Phone }, { id: "booking", label: "Booking link", icon: CalendarPlus }] },
       { title: "Integrations", items: [{ id: "ai", label: "AI", icon: Sparkles }, { id: "email", label: "Email", icon: Mail }] },
       { title: "Workspace", items: [{ id: "team", label: "Team", icon: Users }, { id: "fields", label: "Custom fields", icon: SlidersHorizontal }, { id: "logs", label: "Logs", icon: ClipboardList }] },
-      ...(me.serverRole ? [{ title: "Admin", items: [{ id: "companies" as const, label: "Companies", icon: Building2 }, { id: "admins" as const, label: "Admins", icon: ShieldCheck }] }] : []),
     ],
     account: [
       ...(owner ? [] : [{ title: "Getting started", items: [{ id: "setup" as const, label: "Setup", icon: BadgeCheck }, { id: "roadmap" as const, label: "Roadmap", icon: Workflow }] }]),
       { title: "Account", items: [...(owner ? [] : [{ id: "audio" as const, label: "Audio", icon: Volume2 }]), { id: "profile", label: "Profile", icon: UserRound }, { id: "appearance", label: "Appearance", icon: appearance === "dark" ? Moon : Sun }, ...(owner ? [] : [{ id: "logs" as const, label: "Logs", icon: ClipboardList }]), { id: "privacy", label: "Privacy", icon: ShieldCheck }, { id: "about", label: "About", icon: BadgeCheck }] },
     ],
+    // Only for people who run this server (any server role), whatever their role in their own company.
+    admin: [{ title: "Admin", items: [{ id: "companies", label: "Companies", icon: Building2 }, { id: "admins", label: "Admins", icon: ShieldCheck }] }],
   };
+  const areas: SettingsArea[] = [...(owner ? ["general" as const] : []), "account", ...(me.serverRole ? ["admin" as const] : [])];
   return (
     <section className="settings-page">
       <div className="settings-tabs" role="tablist" aria-label="Settings sections">
-        {((owner ? ["general", "account"] : ["account"]) as SettingsArea[]).map((item) => (
+        {areas.map((item) => (
           <button key={item} type="button" role="tab" aria-selected={area === item} className={area === item ? "is-active" : ""} onClick={() => selectPage(item, sections[item][0].items[0].id)}>
             {item}
           </button>
