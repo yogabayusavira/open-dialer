@@ -5,24 +5,27 @@
   <img src="docs/logo-light.png" alt="Open Dialer" height="72">
 </picture>
 
-**An outbound calling CRM you run yourself.**
+# Open Dialer (OpenDialer)
 
-[![Release](https://shieldcn.dev/badge/Release-1.1.0-f59e0b.svg?mode=dark)](https://github.com/yogabayusavira/open-dialer/releases/tag/v1.1.0)
+**A self-hosted, open-source calling CRM for sales teams.**
+
+[![Latest release](https://shieldcn.dev/badge/Release-1.1.0-f59e0b.svg?mode=dark)](https://github.com/yogabayusavira/open-dialer/releases/latest)
 [![Installer build](https://shieldcn.dev/github/ci/yogabayusavira/open-dialer.svg?workflow=installer.yml&mode=dark)](https://github.com/yogabayusavira/open-dialer/actions/workflows/installer.yml)
 [![License](https://shieldcn.dev/github/license/yogabayusavira/open-dialer.svg?mode=dark)](NOTICE.md)
 <br>
-[![Windows installer](https://shieldcn.dev/badge/Windows-installer-0078D6.svg?logo=windows&mode=dark)](https://github.com/yogabayusavira/open-dialer/releases/tag/v1.1.0)
+[![Windows installer](https://shieldcn.dev/badge/Windows-installer-0078D6.svg?logo=windows&mode=dark)](https://github.com/yogabayusavira/open-dialer/releases/latest)
 [![Node.js 22+](https://shieldcn.dev/badge/Node.js-22%2B-339933.svg?logo=nodedotjs&mode=dark)](https://nodejs.org)
 [![PostgreSQL 17](https://shieldcn.dev/badge/PostgreSQL-17-4169E1.svg?logo=postgresql&mode=dark)](https://www.postgresql.org)
 [![Twilio Voice](https://shieldcn.dev/badge/Twilio-Voice-F22F46.svg?logo=twilio&mode=dark)](https://www.twilio.com/voice)
 
-[Download for Windows](https://github.com/yogabayusavira/open-dialer/releases/tag/v1.1.0) · [Deploy on a server](#deploy-on-a-server) · [Install with an AI agent](#install-it-with-an-ai-agent)
+[Download for Windows](https://github.com/yogabayusavira/open-dialer/releases/latest) · [Deploy on a server](#deploy-on-a-server) · [Install with an AI agent](#install-it-with-an-ai-agent)
 
 </div>
 
-Call leads from the browser through your own Twilio account, with call scripts, per-lead variables, voicemail drop,
-follow-ups, a pipeline, analytics and n8n-style automations. Every feature that costs money shows its price in
-Settings and can be switched off. Run it on your own computer or on a server.
+Open Dialer (also written OpenDialer) is an open-source sales dialer and CRM you can run on your own computer or server.
+Call leads from your browser with your own Twilio account, manage campaigns and follow-ups, send texts and emails, and
+build automations. It brings calling, lead management, a sales pipeline and a shared inbox together in one workspace.
+Optional paid services and their costs are listed in Settings.
 
 ## Features
 
@@ -135,7 +138,7 @@ The Windows setup wizard installs Node.js, PostgreSQL and cloudflared for you. W
 
 ## Install on Windows
 
-1. Download **`OpenDialerSetup.exe`** from the [1.1.0 release](https://github.com/yogabayusavira/open-dialer/releases/tag/v1.1.0).
+1. Download **`OpenDialerSetup.exe`** from the [latest release](https://github.com/yogabayusavira/open-dialer/releases/latest).
 2. Run it. Windows may say "Windows protected your PC" because the installer isn't code-signed yet: click
    **More info → Run anyway**.
 3. The wizard shows what it will install (each with a link to read more) and asks where to install. Pick a drive with
