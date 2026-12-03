@@ -536,7 +536,11 @@ function currentUser() {
   return requestContext.getStore()?.user || null;
 }
 function isOwner() {
-  return currentUser()?.role === "owner";
+  return currentUser()?.role === "owner" || isActing();
+}
+// A server admin working inside a company they opened from Admin settings (not their own).
+function isActing() {
+  return Boolean(requestContext.getStore()?.acting);
 }
 // A company role from a request: "manager" is the name people see, "owner" what's stored (older builds read it).
 function companyRole(value) {
@@ -1449,8 +1453,20 @@ function setSession(res, user, remember = false) {
   const payload = `${user.id}.${Date.now() + lifetime}.${user.sessionVersion || 0}`;
   res.setHeader("set-cookie", `open_dialer_session=${payload}.${sessionSignature(payload)}; ${cookieAttributes(lifetime / 1000)}`);
 }
+// The company a server admin has opened from Admin settings. Signed and tied to that person, checked on every request.
+const openedLifetimeMs = 12 * 60 * 60 * 1000;
+function companySignature(userId, ws) {
+  return createHmac("sha256", encryptionKey()).update(`open-dialer-company:${userId}:${ws}`).digest("base64url");
+}
+function openedCompany(req, user) {
+  const [ws, signature] = String(cookies(req).open_dialer_company || "").split(".");
+  return ws && signature && safeEqual(signature, companySignature(user.id, ws)) ? ws : null;
+}
+function setOpenedCompany(res, user, ws) {
+  res.setHeader("set-cookie", ws ? `open_dialer_company=${ws}.${companySignature(user.id, ws)}; ${cookieAttributes(openedLifetimeMs / 1000)}` : `open_dialer_company=; ${cookieAttributes(0)}`);
+}
 function clearSession(res) {
-  res.setHeader("set-cookie", [`open_dialer_session=; ${cookieAttributes(0)}`, `open_dialer_remember=; ${cookieAttributes(0)}`]);
+  res.setHeader("set-cookie", [`open_dialer_session=; ${cookieAttributes(0)}`, `open_dialer_remember=; ${cookieAttributes(0)}`, `open_dialer_company=; ${cookieAttributes(0)}`]);
 }
 function requestKey(req) {
   return req.socket.remoteAddress || "unknown";
@@ -1524,10 +1540,20 @@ createServer(async (req, res) => {
         const pending = gmailAuthorizations.get(key);
         if (pending && pending.expires > Date.now() && safeEqual(cookies(req).gmail_oauth || "", key)) {
           const accounts = await readAccounts();
-          store.user = accounts.users.find((user) => user.id === pending.user && user.workspace === pending.ws && user.role === "owner" && (user.sessionVersion || 0) === pending.version) || null;
+          // The person who started it: that company's manager, or a server admin who had it open.
+          store.user = accounts.users.find((user) => user.id === pending.user && (user.workspace === pending.ws ? user.role === "owner" : serverRank(user)) && (user.sessionVersion || 0) === pending.version) || null;
+          if (store.user && store.user.workspace !== pending.ws) { store.ws = pending.ws; store.acting = true; }
         }
       }
-      store.ws = store.user?.workspace || null;
+      if (store.user && !store.ws) {
+        store.ws = store.user.workspace;
+        // A server admin inside another company acts as its manager. Losing the role, or the company going, ends it.
+        const opened = cookies(req).open_dialer_company ? openedCompany(req, store.user) : null;
+        if (opened && opened !== store.user.workspace && serverRank(store.user) && (await readAccounts()).workspaces.some((ws) => ws.id === opened)) {
+          store.ws = opened;
+          store.acting = true;
+        } else if (cookies(req).open_dialer_company) setOpenedCompany(res, store.user, null);
+      }
     }
     // Every request that changes something waits its turn, so two users can't overwrite each other.
     // AI requests wait seconds on the provider, so they save through updateState instead of holding everyone's turn.
@@ -1856,6 +1882,16 @@ async function route(req, res, url) {
     }
     // ---- Admin settings: every company and everyone who runs the server. Any server role; role changes need sudo. ----
     if (url.pathname.startsWith("/api/admin/") && !serverRank(currentUser())) return json(res, 403, { error: "Only an Open Dialer admin can do that." });
+    if (url.pathname === "/api/admin/open" && req.method === "POST") {
+      const { id } = await getBody(req);
+      if (!(await readAccounts()).workspaces.some((ws) => ws.id === id)) return json(res, 404, { error: "That company doesn't exist." });
+      setOpenedCompany(res, currentUser(), id === currentUser().workspace ? null : id);
+      return json(res, 204, {});
+    }
+    if (url.pathname === "/api/admin/close" && req.method === "POST") {
+      setOpenedCompany(res, currentUser(), null);
+      return json(res, 204, {});
+    }
     if (url.pathname === "/api/admin/companies" && req.method === "GET") {
       const accounts = await readAccounts();
       const companies = [];
@@ -2048,9 +2084,10 @@ async function route(req, res, url) {
       return json(res, 200, {
         ...safeState(visibleState(state)),
         callbackReachable: !/\/\/(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/.test(publicOrigin(req)),
-        me: publicUser(me),
-        workspace: { id: me.workspace, name: accounts.workspaces.find((item) => item.id === me.workspace)?.name || "Workspace" },
-        team: accounts.users.filter((item) => item.workspace === me.workspace).map((item) => publicUser(item, isOwner())),
+        me: { ...publicUser(me), home: me.workspace, ...(isActing() ? { role: "owner" } : {}) },
+        workspace: { id: currentWorkspace(), name: accounts.workspaces.find((item) => item.id === currentWorkspace())?.name || "Workspace" },
+        team: accounts.users.filter((item) => item.workspace === currentWorkspace()).map((item) => publicUser(item, isOwner())),
+        acting: isActing() ? { id: currentWorkspace(), home: accounts.workspaces.find((item) => item.id === me.workspace)?.name || "your company" } : null,
         emailReady: emailReady(state),
       });
     }
@@ -2937,7 +2974,7 @@ async function route(req, res, url) {
         Object.assign(fresh.connection, { apiKeySid: connection.apiKeySid, apiKeySecret: connection.apiKeySecret, twimlAppSid: connection.twimlAppSid, twimlAppVoiceUrl: connection.twimlAppVoiceUrl });
       });
       const keySecret = unseal(connection.apiKeySecret);
-      return json(res, 200, { token: voiceAccessToken({ accountSid: connection.accountSid, keySid: connection.apiKeySid, keySecret, appSid: connection.twimlAppSid, identity: operatorIdentity(currentWorkspace()), allowIncoming: isOwner() && features(state).incomingCalls }) });
+      return json(res, 200, { token: voiceAccessToken({ accountSid: connection.accountSid, keySid: connection.apiKeySid, keySecret, appSid: connection.twimlAppSid, identity: operatorIdentity(currentWorkspace()), allowIncoming: isOwner() && !isActing() && features(state).incomingCalls }) });
     }
     if (url.pathname === "/api/calls/browser-start" && req.method === "POST") {
       const { leadId, campaign } = await getBody(req);

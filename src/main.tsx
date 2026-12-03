@@ -200,9 +200,17 @@ type State = {
   workspace: { id: string; name: string };
   team: Member[];
   emailReady?: boolean;
+  // Set while a server admin works inside a company they opened from Admin settings.
+  acting?: { id: string; home: string } | null;
 };
+// Opening a company (or going back) swaps every piece of data on screen, so start the app fresh on its dashboard.
+async function switchCompany(id: string | null) {
+  await api(id ? "/api/admin/open" : "/api/admin/close", { method: "POST", body: JSON.stringify(id ? { id } : {}) });
+  window.location.hash = "#home";
+  window.location.reload();
+}
 // role is stored as "owner" (shown as Manager) so older builds can share the data; serverRole is who runs the install.
-type Member = { id: string; name: string; role: "owner" | "caller"; email?: string; pending?: boolean; serverRole?: "owner" | "sudo" | "admin" };
+type Member = { id: string; name: string; role: "owner" | "caller"; email?: string; pending?: boolean; serverRole?: "owner" | "sudo" | "admin"; home?: string };
 const serverRoleLabels = { owner: "Owner", sudo: "Sudo admin", admin: "Admin" } as const;
 const serverRanks = { admin: 1, sudo: 2, owner: 3 } as const;
 // Mirrors the server: people who run the install are only changed by a sudo admin or the Owner, and the Owner by nobody.
@@ -1486,6 +1494,13 @@ function App() {
         </div>
       </aside>
       <section className="workbench">
+        {state.acting && (
+          <div className="acting-line" role="status">
+            <Building2 size={16} aria-hidden="true" />
+            <span>You're in <b>{state.workspace.name}</b> as an admin, with its manager's access.</span>
+            <button type="button" className="text-link" onClick={() => void switchCompany(null).catch((error) => setNotice(error instanceof Error ? error.message : "Couldn't go back."))}>Back to {state.acting.home}</button>
+          </div>
+        )}
         {screen !== "queue" && <header className="topbar page-enter" key={`header-${screen}`}>
           <div>
             <p className="date-line">Workspace</p>
@@ -7005,7 +7020,7 @@ function SettingsPanel({
   if (page === "costs") return <CostsSettings state={fullState} onOpen={onOpen} onRefresh={onRefresh} onNotice={onNotice} />;
   if (page === "email") return <EmailSettings email={fullState.email} gmail={fullState.gmail} gmailConfigured={Boolean(fullState.gmailConfigured)} onRefresh={onRefresh} onNotice={onNotice} />;
   if (page === "team") return <TeamSettings me={me} workspace={workspace} team={team} emailReady={emailReady} onRefresh={onRefresh} onNotice={onNotice} />;
-  if (page === "companies") return <CompaniesSettings workspace={workspace} emailReady={emailReady} onNotice={onNotice} />;
+  if (page === "companies") return <CompaniesSettings me={me} workspace={workspace} emailReady={emailReady} onNotice={onNotice} />;
   if (page === "admins") return <AdminsSettings me={me} onRefresh={onRefresh} onNotice={onNotice} />;
   if (page === "fields") {
     return (
@@ -7164,7 +7179,7 @@ function RowMenu({ label, children }: { label: string; children: (close: () => v
 function SetupChip({ on, label }: { on: boolean; label: string }) {
   return <span className={`status status--${on ? "good" : "quiet"} setup-chip`} aria-label={`${label} ${on ? "set up" : "not set up"}`}>{on ? <Check size={12} aria-hidden="true" /> : <Minus size={12} aria-hidden="true" />}{label}</span>;
 }
-function CompaniesSettings({ workspace, emailReady, onNotice }: { workspace: { id: string; name: string }; emailReady: boolean; onNotice: (message: string) => void }) {
+function CompaniesSettings({ me, workspace, emailReady, onNotice }: { me: Member; workspace: { id: string; name: string }; emailReady: boolean; onNotice: (message: string) => void }) {
   const [companies, load] = useAdminCompanies(onNotice);
   const [issued, setIssued] = useState<{ who: string; link: string } | null>(null);
   const [adding, setAdding] = useState(false);
@@ -7247,7 +7262,8 @@ function CompaniesSettings({ workspace, emailReady, onNotice }: { workspace: { i
             const managers = company.people.filter((person) => person.role === "owner");
             const waiting = managers.filter((person) => person.pending);
             const hasAdmins = company.people.some((person) => person.serverRole);
-            const yours = company.id === workspace.id;
+            const yours = company.id === (me.home || workspace.id);
+            const inside = company.id === workspace.id && !yours;
             return (
               <div key={company.id} className="admin-table__row admin-table__row--companies" role="row">
                 <div role="cell" className="admin-table__main">
@@ -7259,7 +7275,7 @@ function CompaniesSettings({ workspace, emailReady, onNotice }: { workspace: { i
                     </form>
                   ) : (
                     <>
-                      <b>{company.name}{yours && <span className="status status--quiet">Your company</span>}</b>
+                      <b>{company.name}{yours && <span className="status status--quiet">Your company</span>}{inside && <span className="status status--good">Open now</span>}</b>
                       <small>{managers.length ? managers.map((person) => person.name).join(", ") : "No manager"}{waiting.length ? ` · ${waiting.length === managers.length ? "invite not accepted yet" : `${waiting.length} invite${waiting.length === 1 ? "" : "s"} waiting`}` : ""}</small>
                     </>
                   )}
@@ -7267,6 +7283,7 @@ function CompaniesSettings({ workspace, emailReady, onNotice }: { workspace: { i
                 <div role="cell" className="admin-table__num">{company.people.length}</div>
                 <div role="cell" className="admin-table__chips"><SetupChip on={company.twilio} label="Twilio" /><SetupChip on={company.email || company.gmail} label="Email" /><SetupChip on={company.ai} label="AI" /></div>
                 <div role="cell" className="admin-table__end">
+                  {!yours && !inside && <button type="button" className="quiet-button admin-open" aria-label={`Open ${company.name}`} onClick={() => void switchCompany(company.id).catch((error) => onNotice(error instanceof Error ? error.message : "Couldn't open that company."))}>Open</button>}
                   <RowMenu label={`Actions for ${company.name}`}>
                     {(close) => (
                       <>

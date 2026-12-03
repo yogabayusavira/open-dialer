@@ -187,7 +187,7 @@ Every other variable keeps working as a fallback; `.env.example` comments say "o
    table, last-Manager rule, Owner untouchable, Manager can't touch server roles).
 2. **Admin settings: Companies and Admins** (built 2026-12-03; delete confirm uses a typed-name prompt, admin pages load from `GET /api/admin/companies`): list, add, rename, delete (with blob/state cleanup), admins page, transfer
    ownership. Tests: add/rename/delete company, delete refused when it holds an admin, data really gone after delete.
-3. **Opening a company**: cookie, request setup, `acting` in state, top line + Back, Open button. Tests: admin sees
+3. **Opening a company** (built 2026-12-03; cookie is tied to the person and lasts 12 hours, `me.home` tells the client its own company): cookie, request setup, `acting` in state, top line + Back, Open button. Tests: admin sees
    other company's leads only while open; caller/manager can't use the cookie; cookie dies when role removed.
 4. **Server page**: Gmail app + public address in the app, env fallback, redirect display, routing refresh. Tests:
    saved client used over env; secret never returned to the client; bad URL refused.
