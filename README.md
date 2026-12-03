@@ -77,6 +77,13 @@ incoming message routing that needs separate configuration.
 
 <table>
   <tr>
+    <td width="50%"><img src="public/appearance-dark.webp" alt="Open Dialer in Dark theme"><br><sub>Dark theme</sub></td>
+    <td width="50%"><img src="public/appearance-cubes.webp" alt="Open Dialer in PlayStation theme"><br><sub>PlayStation theme</sub></td>
+  </tr>
+</table>
+
+<table>
+  <tr>
     <td width="50%"><img src="docs/screenshots/automations.png" alt="An automation on the canvas: call outcome, an If with Yes and No branches to two texts, and a wait then follow-up"><br><sub>Automations: connect nodes into branches, like an If that texts each kind of lead differently.</sub></td>
     <td width="50%"><img src="docs/screenshots/pipeline.png" alt="The pipeline board with stages"><br><sub>Pipeline: drag leads between stages; deal values add up.</sub></td>
   </tr>
