@@ -2873,7 +2873,7 @@ function CallsChart({ calls, range: chartDays = 14, onOpenCalls }: { calls: Call
   );
 }
 
-// The last 14 days as a slim bar row above the day's numbers; today is the highlighted bar. Hover a bar for its count.
+// The last 14 days as a slim bar row above the day's numbers, busier days in a deeper theme accent; today is outlined. Hover a bar for its count.
 function CallStrip({ calls, onOpen }: { calls: CallRecord[]; onOpen: () => void }) {
   const days = dailyCalls(calls, 14);
   const peak = Math.max(1, ...days.map((day) => day.calls));
@@ -2885,7 +2885,7 @@ function CallStrip({ calls, onOpen }: { calls: CallRecord[]; onOpen: () => void 
       <div className="call-strip__bars" role="img" aria-label={`Calls per day over the last 14 days: ${days.map((day) => day.calls).join(", ")}`}>
         {days.map((day, index) => (
           <i key={day.key} className={index === days.length - 1 ? "is-today" : ""} title={`${index === days.length - 1 ? "Today" : label(day.date)}: ${day.calls} call${day.calls === 1 ? "" : "s"}`}>
-            <b style={{ height: `${day.calls ? 15 + (day.calls / peak) * 85 : 0}%` }} />
+            <b style={{ height: `${day.calls ? 15 + (day.calls / peak) * 85 : 0}%`, "--level": `${Math.round(30 + (day.calls / peak) * 70)}%` } as CSSProperties} />
           </i>
         ))}
       </div>
