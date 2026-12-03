@@ -96,10 +96,6 @@ incoming message routing that needs separate configuration.
     <td width="50%"><img src="docs/screenshots/analytics.png" alt="Analytics: calls, connects and connect rate, calls per day, how calls ended and calls by person"><br><sub>Analytics: calls and connects over time, how calls ended, and who made them.</sub></td>
     <td width="50%"><img src="docs/screenshots/voicemails.png" alt="Recorded voicemails with what each one says and its campaign tag"><br><sub>Voicemails: record once, tag the campaign, see what each one says.</sub></td>
   </tr>
-  <tr>
-    <td width="50%"><img src="docs/screenshots/features-and-costs.png" alt="Settings, Features and costs"><br><sub>Features & costs: what each part costs, with a switch for paid extras.</sub></td>
-    <td width="50%"></td>
-  </tr>
 </table>
 
 ### Themes
