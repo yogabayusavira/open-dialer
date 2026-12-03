@@ -7482,7 +7482,7 @@ function ServerSettings({ onNotice }: { onNotice: (message: string) => void }) {
         <p className="field-hint">One Google app for the whole server. Each company then presses Connect Gmail in Settings → Email to link its own inbox.</p>
         <label className="server-block__field">Redirect address<span className="field-hint">Paste this into Google Cloud under Authorized redirect URIs.</span>
           <span className="server-block__row">
-            <input value={info.redirect} readOnly aria-label="Redirect address" onFocus={(event) => event.currentTarget.select()} />
+            <input value={info.redirect} readOnly aria-label="Redirect address" />
             <button type="button" className="quiet-button" onClick={() => void navigator.clipboard.writeText(info.redirect).then(() => setCopied(true))}>{copied ? "Copied" : "Copy"}</button>
           </span>
         </label>
