@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.0
 
 - Roles: the company role "Owner" is now **Manager**. The install has one **Owner** (the person who set it up), plus optional **Sudo admins** and **Admins**. Existing admins and owners are moved over automatically; nobody loses access.
 - Protections: nobody can remove or demote the Owner, a company keeps at least one Manager, Managers can't remove someone who runs the server, and a company that holds an admin can't be deleted.
