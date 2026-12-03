@@ -2460,7 +2460,19 @@ function ZoneClocks({ leads, current, now, region, onPick, disabled }: { leads: 
     entry.count += 1;
     zones.set(found.zone, entry);
   }
-  const rows = [...zones].sort((left, right) => right[1].count - left[1].count);
+  // Order picked by dragging, kept on this device; zones never placed go after, busiest first.
+  const [order, setOrder] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem("open-dialer-zone-order") || "[]"); } catch { return []; } });
+  const place = (key: string) => { const index = order.indexOf(key); return index < 0 ? Infinity : index; };
+  const rows = [...zones].sort((left, right) => place(left[0]) - place(right[0]) || right[1].count - left[1].count);
+  const [dragging, setDragging] = useState<string | null>(null);
+  const [target, setTarget] = useState<{ key: string; after: boolean } | null>(null);
+  const move = (key: string, to: string, after: boolean) => {
+    if (key === to) return;
+    const keys = rows.map(([item]) => item).filter((item) => item !== key);
+    keys.splice(keys.indexOf(to) + (after ? 1 : 0), 0, key);
+    setOrder(keys);
+    localStorage.setItem("open-dialer-zone-order", JSON.stringify(keys));
+  };
   // Zones switched off with the settings button, kept on this device. Stored as hidden so a new zone shows up by itself.
   const [hidden, setHidden] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem("open-dialer-hidden-zones") || "[]"); } catch { return []; } });
   const toggle = (zone: string) => {
@@ -2481,8 +2493,13 @@ function ZoneClocks({ leads, current, now, region, onPick, disabled }: { leads: 
           if (!clock) return null;
           const note = hoursNote(clock);
           return (
-            <li key={key} className={`${note.open ? "is-open" : ""}${zone === current ? " is-current" : ""}`}>
-              <button type="button" disabled={disabled} aria-pressed={region?.kind === "zone" && region.value === zone} aria-label={`${labelFor(zone)}, ${clock.label}, ${count} lead${count === 1 ? "" : "s"}, ${note.text}`} onClick={() => onPick(zone)}>
+            <li key={key} className={`${note.open ? "is-open" : ""}${zone === current ? " is-current" : ""}${dragging === key ? " is-dragging" : ""}${target?.key === key && dragging !== key ? ` is-drop-target${target.after ? " is-drop-after" : ""}` : ""}`}
+              draggable onDragStart={(event) => { event.dataTransfer.effectAllowed = "move"; event.dataTransfer.setData("text/plain", key); setDragging(key); }}
+              onDragOver={(event) => { if (!dragging) return; event.preventDefault(); const box = event.currentTarget.getBoundingClientRect(); const after = event.clientX > box.left + box.width / 2; if (target?.key !== key || target.after !== after) setTarget({ key, after }); }}
+              onDrop={(event) => { event.preventDefault(); if (dragging && target) move(dragging, target.key, target.after); setDragging(null); setTarget(null); }}
+              onDragEnd={() => { setDragging(null); setTarget(null); }}>
+              <button type="button" disabled={disabled} title="Drag to move, or Alt + arrow keys"
+                onKeyDown={(event) => { if (!event.altKey || (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) return; event.preventDefault(); const button = event.currentTarget; const index = shown.findIndex(([item]) => item === key); const next = shown[index + (event.key === "ArrowLeft" ? -1 : 1)]; if (next) { move(key, next[0], event.key === "ArrowRight"); requestAnimationFrame(() => button.focus()); } }} aria-pressed={region?.kind === "zone" && region.value === zone} aria-label={`${labelFor(zone)}, ${clock.label}, ${count} lead${count === 1 ? "" : "s"}, ${note.text}`} onClick={() => onPick(zone)}>
                 <span className="zone-clocks__top" aria-hidden="true"><span className="zone-clocks__name">{labelFor(zone)}</span><span className="zone-clocks__count">{count}</span></span>
                 <ClockFace zone={zone} />
                 <span className="zone-clocks__meta" aria-hidden="true">{note.text}</span>

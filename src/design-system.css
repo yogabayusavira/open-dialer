@@ -1107,7 +1107,10 @@ html[data-theme="light"] { --fu-1: #2b6cb0; --fu-2: #b7791f; --fu-3: #c2410c; --
    the theme, so it reads as part of whichever look is on. */
 .zone-clocks-row { display: flex; align-items: flex-start; gap: var(--space-2); min-width: 0; }
 .zone-clocks { display: flex; flex: 1; gap: var(--space-2); min-width: 0; margin: 0; padding: 0 0 var(--space-1); overflow-x: auto; overscroll-behavior-x: contain; scroll-snap-type: x proximity; scrollbar-width: thin; list-style: none; color: var(--color-text-muted); font-size: var(--font-size-meta); }
-.zone-clocks li { flex: none; scroll-snap-align: start; }
+.zone-clocks li { flex: none; scroll-snap-align: start; border-radius: var(--radius-surface); transition: opacity 0.15s, box-shadow 0.15s; }
+.zone-clocks li.is-dragging { opacity: 0.4; }
+.zone-clocks li.is-drop-target { box-shadow: -3px 0 0 var(--color-accent-text); }
+.zone-clocks li.is-drop-target.is-drop-after { box-shadow: 3px 0 0 var(--color-accent-text); }
 .zone-clocks button { display: grid; grid-template-rows: auto 1fr auto; justify-items: center; gap: var(--space-1); width: 136px; aspect-ratio: 1; padding: var(--space-2) var(--space-3) var(--space-2); border: 1px solid var(--color-border); border-radius: var(--radius-surface); background: var(--color-surface); color: var(--color-text-muted); font: inherit; cursor: pointer; transition: border-color 0.15s, background-color 0.15s; }
 .zone-clocks button:hover, .zone-clocks button[aria-pressed="true"] { border-color: var(--color-accent-text); background: var(--color-accent-subtle); }
 .zone-clocks button:disabled { cursor: not-allowed; opacity: .65; }
@@ -1116,7 +1119,7 @@ html[data-theme="light"] { --fu-1: #2b6cb0; --fu-2: #b7791f; --fu-3: #c2410c; --
 .zone-clocks__name { overflow: hidden; color: var(--color-text); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .zone-clocks__count { flex: none; color: var(--color-text-muted); font-variant-numeric: tabular-nums; }
 .zone-clocks__meta { white-space: nowrap; }
-.zone-clocks li.is-open .zone-clocks__meta { color: var(--color-positive); }
+.zone-clocks li.is-open .zone-clocks__meta { color: var(--color-accent-text); }
 .zone-clocks__empty { align-self: center; padding: var(--space-2) 0; }
 .zone-clocks-row > .row-menu { flex: none; }
 .zone-clocks-row .row-menu__list { max-height: 320px; overflow-y: auto; }
@@ -1125,7 +1128,7 @@ html[data-theme="light"] { --fu-1: #2b6cb0; --fu-2: #b7791f; --fu-3: #c2410c; --
 
 .clock-face { display: block; width: 76px; height: 76px; overflow: visible; }
 .clock-face__dial { fill: var(--color-surface-raised); stroke: var(--color-border-strong); stroke-width: 2.5; }
-.zone-clocks li.is-open .clock-face__dial { stroke: var(--color-positive); }
+.zone-clocks li.is-open .clock-face__dial { stroke: var(--color-accent-text); }
 .clock-face__minute-mark { stroke: var(--color-text-faint); stroke-width: 1; }
 .clock-face__hour-mark { stroke: var(--color-text-muted); stroke-width: 2.2; }
 .clock-face__hour-mark.is-quarter { stroke: var(--color-text); stroke-width: 3; }
