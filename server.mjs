@@ -175,7 +175,7 @@ function takeAutomations(settings, stored) {
 
 function normalizeState(stored) {
   if (!stored || typeof stored !== "object" || Array.isArray(stored))
-    return structuredClone(defaultState);
+    return normalizeState(structuredClone(defaultState));
   const settings = stored.campaignSettings && typeof stored.campaignSettings === "object" && !Array.isArray(stored.campaignSettings) ? stored.campaignSettings : {};
   return {
     ...structuredClone(defaultState),
@@ -275,7 +275,7 @@ async function readState() {
   if (ws !== legacyWorkspace) {
     try { return normalizeState(JSON.parse(readFileSync(workspaceFile(ws), "utf8"))); } catch { return normalizeState({ leads: [], activity: [] }); }
   }
-  return readFileState() || structuredClone(defaultState);
+  return readFileState() || normalizeState(structuredClone(defaultState));
 }
 // Large files (script PDFs) live in their own rows/files so the workspace record stays small.
 function blobPath(id) {
@@ -401,7 +401,7 @@ function cleanEmail(value) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && email.length <= 200 ? email : "";
 }
 function publicUser(user, withEmail = true) {
-  return { id: user.id, name: user.name, role: user.role, ...(withEmail ? { email: user.email, pending: !user.passwordHash } : {}), ...(user.serverRole ? { serverRole: user.serverRole } : {}) };
+  return { id: user.id, name: user.name, role: user.role, ...(withEmail ? { email: user.email, pending: !user.passwordHash } : {}), ...(user.serverRole ? { serverRole: user.serverRole } : {}), ...(user.avatar ? { avatar: user.avatar } : {}) };
 }
 // Sign-in links (invites and password resets) go in the URL; only their hash is stored.
 const linkLifetimeMs = { invite: 7 * 24 * 60 * 60 * 1000, reset: 60 * 60 * 1000 };
@@ -2058,8 +2058,10 @@ async function route(req, res, url) {
       return json(res, 204, {});
     }
     if (url.pathname === "/api/account" && req.method === "PATCH") {
-      const { name, currentPassword, newPassword: next } = await getBody(req);
+      const { name, currentPassword, newPassword: next, avatar } = await getBody(req);
       const me = currentUser();
+      // The picked face is only a DiceBear seed; "" goes back to the face from the account id.
+      if (avatar !== undefined && !/^[a-z0-9]{0,32}$/i.test(String(avatar))) return json(res, 400, { error: "That picture isn't one of the choices." });
       if (next !== undefined) {
         if (!checkPassword(currentPassword, me.passwordHash)) return json(res, 400, { error: "Your current password isn't right." });
         if (!validPassword(next)) return json(res, 400, { error: "Use a new password of at least 10 characters." });
@@ -2067,6 +2069,7 @@ async function route(req, res, url) {
       const updated = await updateAccounts((accounts) => {
         const user = accounts.users.find((item) => item.id === me.id);
         if (typeof name === "string" && cleanText(name, 120)) user.name = cleanText(name, 120);
+        if (avatar !== undefined) { if (avatar) user.avatar = String(avatar); else delete user.avatar; }
         if (next !== undefined) {
           user.passwordHash = hashPassword(next);
           user.sessionVersion = (user.sessionVersion || 0) + 1;
@@ -2202,7 +2205,7 @@ async function route(req, res, url) {
       return json(res, 201, lead);
     }
     if (url.pathname === "/api/campaigns/script" && req.method === "PUT") {
-      const { campaign, script, variables, value, clean, pinned, transcribe, bookingCriteria, scriptId, scriptName, activate, remove } = await getBody(req);
+      const { campaign, script, variables, smartVariables, value, clean, pinned, transcribe, bookingCriteria, scriptId, scriptName, activate, remove } = await getBody(req);
       const name = campaignName(campaign);
       if (!name) return json(res, 400, { error: "Choose a campaign." });
       // What one won deal in this campaign is worth; blank clears it.
@@ -2238,6 +2241,14 @@ async function route(req, res, url) {
       if (typeof activate === "string" && scripts.some((item) => item.id === activate)) inUse = activate;
       if (!scripts.some((item) => item.id === inUse)) inUse = scripts[0]?.id;
       state.campaignSettings[name] = { ...current, scripts, activeScript: inUse, script: scripts.find((item) => item.id === inUse)?.script || "", variables: map };
+      if (smartVariables && typeof smartVariables === "object" && !Array.isArray(smartVariables)) {
+        const sources = ["weekday", "date", "month", "year", "time", "greeting", "open", "field", "formula"];
+        state.campaignSettings[name].smartVariables = Object.fromEntries(Object.entries(smartVariables).slice(0, 60).flatMap(([key, item]) => {
+          if (!key || key.length > 60 || !item || typeof item !== "object" || Array.isArray(item) || !sources.includes(item.source)) return [];
+          const offset = Number(item.offset);
+          return [[key, { source: item.source, zone: item.zone === "caller" ? "caller" : "lead", offset: Number.isInteger(offset) ? Math.max(-365, Math.min(365, offset)) : 0, field: cleanText(item.field, 120), ...(item.source === "formula" ? { formula: cleanText(item.formula, 1000) } : {}), rules: (Array.isArray(item.rules) ? item.rules : []).slice(0, 20).filter((rule) => rule && typeof rule === "object").map((rule) => ({ when: cleanText(rule.when, 200), then: cleanText(rule.then, 500) })), fallback: cleanText(item.fallback, 500) }]];
+        }));
+      }
       if (!scripts.length) delete state.campaignSettings[name].activeScript;
       if (amount === null) delete state.campaignSettings[name].value;
       else if (amount !== undefined) state.campaignSettings[name].value = amount;

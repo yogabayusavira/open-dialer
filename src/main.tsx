@@ -1,4 +1,4 @@
-import { createContext, CSSProperties, FormEvent, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, Fragment, ReactNode, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, CSSProperties, FormEvent, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, Fragment, ReactNode, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Background, Controls, Handle, Position, ReactFlow, useEdgesState, useNodesState } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { createRoot } from "react-dom/client";
@@ -33,6 +33,7 @@ import {
   Search,
   ShieldCheck,
   SlidersHorizontal,
+  Settings2,
   Sparkles,
   UserPlus,
   Users,
@@ -92,6 +93,7 @@ import {
   CaseSensitive,
   Maximize2,
   Minimize2,
+  ArrowUpDown,
 } from "lucide-react";
 import { Call, Device } from "@twilio/voice-sdk";
 import { hoursStatus, nowIn, parseHours } from "./hours";
@@ -102,8 +104,14 @@ import { about } from "./about";
 import { roadmap } from "./roadmap";
 import { checkCondition, describeCondition, isOtherwise, parseCondition } from "./conditions";
 import { ChannelIcon, messageChannel } from "./channel-icon";
+import { smartFormulaValue, smartSources, smartValue, suggestedSmartVariable } from "./smart-variables";
+import { evaluateFormula } from "./smart-formula";
+import type { SmartSource, SmartVariable } from "./smart-variables";
 import "./styles.css";
 import "./design-system.css";
+import "./theme-matrix.css";
+import { Binary } from "lucide-react";
+import { HackerVisitor, MatrixRain } from "./matrix-rain";
 
 type Lead = {
   id: string;
@@ -156,7 +164,7 @@ type Task = { id: string; title: string; details?: string; due: string; leadId: 
 type TaskFields = { title: string; details: string; due: string; leadId: string | null };
 type CampaignScript = { id: string; name: string; script: string };
 // `script` is always the text of the script in use (picked on the Scripts page); `scripts` holds all of them.
-type CampaignSettings = { script?: string; scripts?: CampaignScript[]; activeScript?: string; pdf?: { name: string; size: number; updatedAt: string }; variables?: Record<string, string>; value?: number; clean?: Record<string, CleanRule>; pinned?: string[]; transcribe?: boolean; bookingCriteria?: string[] };
+type CampaignSettings = { script?: string; scripts?: CampaignScript[]; activeScript?: string; pdf?: { name: string; size: number; updatedAt: string }; variables?: Record<string, string>; smartVariables?: Record<string, SmartVariable>; value?: number; clean?: Record<string, CleanRule>; pinned?: string[]; transcribe?: boolean; bookingCriteria?: string[] };
 // The workspace's automations, n8n style: a trigger (with the campaigns it listens to, none meaning any), then
 // nodes connected into branches (see FlowNode / FlowEdge). An "If" sends the lead down Yes or No.
 const flowSteps = (item: Automation) => flowGraph(item).nodes.flatMap((node) => (node.step ? [node.step] : []));
@@ -210,7 +218,9 @@ async function switchCompany(id: string | null) {
   window.location.assign("/home");
 }
 // role is stored as "owner" (shown as Manager) so older builds can share the data; serverRole is who runs the install.
-type Member = { id: string; name: string; role: "owner" | "caller"; email?: string; pending?: boolean; serverRole?: "owner" | "sudo" | "admin"; home?: string };
+type Member = { id: string; name: string; role: "owner" | "caller"; email?: string; pending?: boolean; serverRole?: "owner" | "sudo" | "admin"; home?: string; avatar?: string };
+// A person's Notion-style face: the one they picked in Profile, else one seeded with their random account id.
+const faceUrl = (person: { id: string; avatar?: string }) => `https://api.dicebear.com/7.x/notionists/svg?seed=${encodeURIComponent(person.avatar || person.id)}`;
 const serverRoleLabels = { owner: "Owner", sudo: "Sudo admin", admin: "Admin" } as const;
 const serverRanks = { admin: 1, sudo: 2, owner: 3 } as const;
 // Mirrors the server: people who run the install are only changed by a sudo admin or the Owner, and the Owner by nobody.
@@ -220,18 +230,21 @@ type LinkResult = { emailed?: boolean; link?: string; emailError?: string };
 type NumberOption = { sid: string; number: string; label: string };
 type Session = { authenticated: boolean; firstRun?: boolean };
 type Screen = "home" | "queue" | "scripts" | "automations" | "voicemails" | "campaigns" | "calls" | "leads" | "followups" | "activity" | "pipeline" | "analytics" | "settings" | "unibox";
-type Appearance = "dark" | "light" | "cubes";
+type Appearance = "dark" | "light" | "cubes" | "matrix" | "hacker";
 // Every look, in the order the sidebar switch and Settings → Appearance show them.
 const themes = [
   { value: "light", label: "Light", icon: Sun, shot: "/appearance-light.webp", note: "White and grey pages on a faint grid, a dark sidebar and an amber accent." },
   { value: "dark", label: "Dark", icon: Moon, shot: "/appearance-dark.webp", note: "Dark surfaces with a purple accent. Easy on the eyes through long calling sessions." },
   { value: "cubes", label: "PlayStation", icon: Grid3x3, shot: "/appearance-cubes.webp", note: "Light pages over white cubes, blue accents and a cube-lit sidebar." },
+  { value: "matrix", label: "Hacker", icon: Binary, shot: "/appearance-matrix.webp", note: "Dark and green, with 0s and 1s rising behind the app and through the logo." },
 ] as const;
+// Easter egg: only offered in Settings → Appearance, never by the sidebar button. Hacker, plus a visitor now and then.
+const settingsThemes = [...themes, { value: "hacker", label: "Hacker", icon: Binary, shot: "/appearance-matrix.webp", note: "Dark and green, with 0s and 1s rising behind the app. Keep watching." }] as const;
 type CallingRegion = { campaign: string; kind: "state" | "zone"; value: string };
 type SettingsArea = "general" | "account" | "admin";
 // Which pages each Settings tab can show, for reading /settings/<tab>/<page> from the address.
 const settingsPages: Record<SettingsArea, SettingsPage[]> = {
-  general: ["setup", "roadmap", "costs", "audio", "numbers", "incoming", "booking", "ai", "email", "team", "fields", "logs"],
+  general: ["setup", "roadmap", "costs", "audio", "numbers", "incoming", "transcription", "sms", "voicemail", "booking", "ai", "email", "team", "fields", "logs"],
   account: ["setup", "roadmap", "audio", "profile", "appearance", "logs", "privacy", "about"],
   admin: ["companies", "admins", "server"],
 };
@@ -244,6 +257,9 @@ function settingsFromPath(me: { role: string; serverRole?: string }): { area: Se
 type SettingsPage =
   | "audio"
   | "incoming"
+  | "transcription"
+  | "sms"
+  | "voicemail"
   | "numbers"
   | "team"
   | "fields"
@@ -1014,7 +1030,7 @@ function App() {
   const [needsLogin, setNeedsLogin] = useState(false);
   const [welcomeToken, setWelcomeToken] = useState(welcomeFromHash);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [appearance, setAppearance] = useState<Appearance>(() => { const saved = localStorage.getItem("open-dialer-theme"); return saved === "dark" || saved === "cubes" ? saved : "light"; });
+  const [appearance, setAppearance] = useState<Appearance>(() => { const saved = localStorage.getItem("open-dialer-theme"); return saved === "dark" || saved === "cubes" || saved === "matrix" || saved === "hacker" ? saved : "light"; });
 
   const refresh = async () => {
     try {
@@ -1060,8 +1076,8 @@ function App() {
       );
   }, []);
   useEffect(() => {
-    document.documentElement.dataset.theme = appearance === "dark" ? "dark" : "light";
-    document.documentElement.dataset.appearance = appearance;
+    document.documentElement.dataset.theme = appearance === "dark" || appearance === "matrix" || appearance === "hacker" ? "dark" : "light";
+    document.documentElement.dataset.appearance = appearance === "hacker" ? "matrix" : appearance;
     localStorage.setItem("open-dialer-theme", appearance);
   }, [appearance]);
   // Success toasts close themselves; error toasts stay until dismissed.
@@ -1158,11 +1174,23 @@ function App() {
       setListening("off");
     }
   }, [state?.settings?.features?.incomingCalls, incoming, activeCall, listening]);
+  // Every 15 s where new calls and messages matter most, otherwise every minute so the Unibox badge still turns up.
   useEffect(() => {
-    if (listening !== "ready" && screen !== "calls" && screen !== "unibox") return;
-    const timer = window.setInterval(() => void refresh(), 15000);
+    const busy = listening === "ready" || screen === "calls" || screen === "unibox";
+    const timer = window.setInterval(() => { if (busy || !document.hidden) void refresh(); }, busy ? 15000 : 60000);
     return () => window.clearInterval(timer);
   }, [listening, screen]);
+  // Unread Unibox messages: anything received after you last had the Unibox open on this device.
+  // shortcut: kept per device, not per account; move to the server if people use several computers.
+  const [uniboxSeen, setUniboxSeen] = useState(() => localStorage.getItem("open-dialer-unibox-seen") || "");
+  const received = (state?.messages || []).filter((message) => message.direction !== "outgoing");
+  const unread = received.filter((message) => message.at > uniboxSeen).length;
+  const newest = received.reduce((latest, message) => (message.at > latest ? message.at : latest), "");
+  useEffect(() => {
+    if (screen !== "unibox" || !newest || newest <= uniboxSeen) return;
+    setUniboxSeen(newest);
+    localStorage.setItem("open-dialer-unibox-seen", newest);
+  }, [screen, newest, uniboxSeen]);
   const hungUpByMe = useRef(false);
   // Set while a voicemail drop is under way, so the hang-up that follows logs it instead of asking.
   const droppedVoicemail = useRef<string | null>(null);
@@ -1477,6 +1505,7 @@ function App() {
     appearance,
     onTheme: setAppearance,
     onOpenLead: (id: string) => { setSelectedId(id); setScreen("queue"); },
+    onOpenVoicemails: () => setScreen("voicemails"),
     fullState: state,
     me: state.me,
     workspace: state.workspace,
@@ -1503,6 +1532,8 @@ function App() {
   };
   return (
     <main className="app-shell">
+      {(appearance === "matrix" || appearance === "hacker") && <MatrixRain />}
+      {appearance === "hacker" && <HackerVisitor />}
       {showWizard && <SetupWizard state={state} local={localSetup} onLocal={changeLocalSetup} onRefresh={refresh} onClose={closeWizard} />}
       <aside className="sidebar">
         <Brand />
@@ -1521,6 +1552,7 @@ function App() {
               >
                 <Icon size={18} />
                 <span>{label}</span>
+                {id === "unibox" && unread > 0 && <b aria-label={`${unread} new`}>{unread > 99 ? "99+" : unread}</b>}
                 {id === "tasks" && followUps.length + (state.tasks || []).filter((task) => !task.doneAt).length > 0 && <b>{followUps.length + (state.tasks || []).filter((task) => !task.doneAt).length}</b>}
               </button>
             </Fragment>
@@ -1529,14 +1561,14 @@ function App() {
         <div className="sidebar-footer">
           {(() => {
             // One button: shows the current theme and steps to the next one.
-            const at = themes.findIndex((theme) => theme.value === appearance);
+            const at = themes.findIndex((theme) => theme.value === (appearance === "hacker" ? "matrix" : appearance));
             const { icon: Icon, label } = themes[at];
             const next = themes[(at + 1) % themes.length];
             return <button type="button" className="sidebar-theme" title={`Theme: ${label}. Switch to ${next.label}`} aria-label={`Theme: ${label}. Switch to ${next.label}`} onClick={() => setAppearance(next.value)}><Icon size={16} aria-hidden="true" /> {label}</button>;
           })()}
           <button className={`account-summary${screen === "settings" ? " is-active" : ""}`} type="button" title="Settings" aria-label={`${state.me.name}, ${state.workspace.name}: open Settings`} onClick={() => { setSettingsPage(null); setScreen("settings"); }}>
             {/* Notion-style face, the same DiceBear "notionists" avatar Guramo uses; seeded with the random user id, nothing personal. */}
-            <span className="account-summary__avatar"><img src={`https://api.dicebear.com/7.x/notionists/svg?seed=${encodeURIComponent(state.me.id)}`} alt="" /></span>
+            <span className="account-summary__avatar"><img src={faceUrl(state.me)} alt="" /></span>
             <span>
               <b>{state.me.name}</b>
               <small>{state.workspace.name}</small>
@@ -1577,7 +1609,6 @@ function App() {
             {screen === "scripts" && singleCampaign && !allPicked && <button className="primary-button" onClick={() => editCampaign(singleCampaign, "script", "new")}><Plus size={18} /> New script</button>}
           </div>
         </header>}
-        {activeCall?.callId && featuresOf(state).transcription && featuresOf(state).captions && <LiveCaptions callId={activeCall.callId} />}
         {activeCall && (
           <InCallBar
             active={activeCall}
@@ -1642,8 +1673,9 @@ function App() {
           <div className="incoming-call__actions">{incoming.answered ? <><button type="button" className="quiet-button" aria-pressed={incoming.muted} onClick={() => { incoming.call.mute(!incoming.muted); setIncoming({ ...incoming, muted: !incoming.muted }); }}>{incoming.muted ? "Unmute" : "Mute"}</button><button type="button" className="quiet-button" onClick={() => incoming.call.disconnect()}>Hang up</button></> : <><button type="button" className="quiet-button" onClick={() => incoming.call.reject()}>Decline</button><button type="button" className="primary-button" onClick={() => incoming.call.accept()}>Answer</button></>}</div>
         </div>}
         <div className="page-enter" key={`content-${screen}`}>
-        {screen === "queue" && allPicked && <PickCampaign title="The Dialer calls one campaign at a time" body="Pick the campaign to call. The sidebar switches to it too." campaigns={campaigns} detail={(name) => { const count = scopeTo(name).leads.length; return `${count} lead${count === 1 ? "" : "s"}`; }} onPick={setCampaign} />}
-        {screen === "queue" && !allPicked && scopedSelected && (
+        {screen === "queue" && activeCall && <CallWorkspace lead={state.leads.find((lead) => lead.id === activeCall.lead.id) || activeCall.lead} callId={activeCall.callId} campaign={lastStartedCall.current?.leadId === activeCall.lead.id ? lastStartedCall.current.campaign : singleCampaign} settings={state.campaignSettings || {}} automations={state.automations || []} transcription={featuresOf(state).transcription} captions={featuresOf(state).captions} onEditScript={editCampaign} onOpenPdf={setPdfFor} />}
+        {screen === "queue" && !activeCall && allPicked && <PickCampaign title="The Dialer calls one campaign at a time" body="Pick the campaign to call. The sidebar switches to it too." campaigns={campaigns} detail={(name) => { const count = scopeTo(name).leads.length; return `${count} lead${count === 1 ? "" : "s"}`; }} onPick={setCampaign} />}
+        {screen === "queue" && !activeCall && !allPicked && scopedSelected && (
           <Queue
             state={dialerScoped}
             campaign={singleCampaign}
@@ -2341,7 +2373,7 @@ function StateTileMap({ leads, current, zone, region, onPick, disabled, now }: {
 function DaylightStrip({ hour, minute }: { hour: number | null; minute: number }) {
   const at = (h: number) => `${(h / 24) * 100}%`;
   return (
-    <div className="daylight" aria-hidden="true">
+    <div className="daylight" aria-hidden="true" data-tip="8 AM to 9 PM is the federal telemarketing window in the lead's local time, not when their business opens or closes.">
       <div className="daylight__bar">
         <span className="daylight__window" style={{ left: at(8), width: at(13) }} />
         {hour !== null && <span className={`daylight__sun${hour >= 8 && hour < 21 ? "" : " is-night"}`} style={{ left: at(hour + minute / 60) }} />}
@@ -2360,12 +2392,12 @@ function StateFlag({ lead }: { lead: Lead }) {
 
 // Opening hours from a CSV column like "Hours" or "Opening hours" (Google Maps exports have one), checked against
 // the time where the lead is. Null when there's no such column, it can't be read, or the lead has no state.
-function leadHours(lead: Lead) {
+function leadHours(lead: Lead, at = new Date()) {
   const text = Object.entries(lead.details || {}).find(([key]) => /hours|opening|open time|working time/i.test(key))?.[1];
   const zone = leadZone(lead);
   const week = text ? parseHours(text) : null;
   if (!week || !zone) return null;
-  const now = nowIn(zone.zone);
+  const now = nowIn(zone.zone, at);
   return hoursStatus(week, now.day, now.minute);
 }
 
@@ -2411,6 +2443,31 @@ function zoneName(zone: string) {
   return zoneNames.get(zone)!;
 }
 // One clock per time zone that has leads still to work, biggest first, plus your own time.
+// A small wall clock for one time zone. The hands turn by themselves (CSS), started once from the zone's time, so the
+// card doesn't re-render every second. With reduced motion the second hand is hidden.
+function ClockFace({ zone }: { zone: string }) {
+  const [start] = useState(() => {
+    const now = new Date();
+    const clock = zoneClock(zone, now);
+    return clock ? (clock.hour % 12) * 3600 + clock.minute * 60 + now.getSeconds() : 0;
+  });
+  const turn = (seconds: number, at: number): CSSProperties => ({ animationDuration: `${seconds}s`, animationDelay: `-${at}s` });
+  return (
+    <svg className="clock-face" viewBox="0 0 100 100" aria-hidden="true">
+      <circle className="clock-face__dial" cx="50" cy="50" r="47" />
+      {Array.from({ length: 60 }, (_, tick) => tick % 5 === 0
+        ? <line key={tick} className={`clock-face__hour-mark${tick % 15 === 0 ? " is-quarter" : ""}`} x1="50" y1="8" x2="50" y2={tick % 15 === 0 ? 17 : 15} transform={`rotate(${tick * 6} 50 50)`} />
+        : <line key={tick} className="clock-face__minute-mark" x1="50" y1="8" x2="50" y2="11" transform={`rotate(${tick * 6} 50 50)`} />)}
+      <line className="clock-face__hand clock-face__hand--hour" x1="50" y1="56" x2="50" y2="28" style={turn(43200, start)} />
+      <line className="clock-face__hand clock-face__hand--minute" x1="50" y1="58" x2="50" y2="15" style={turn(3600, start % 3600)} />
+      <g className="clock-face__hand clock-face__hand--second" style={turn(60, start % 60)}><line x1="50" y1="62" x2="50" y2="12" /><circle cx="50" cy="50" r="2.6" /></g>
+      <circle className="clock-face__pin" cx="50" cy="50" r="1.2" />
+    </svg>
+  );
+}
+type ZoneSort = "mine" | "open" | "east" | "leads";
+// Each sort with what ascending and descending mean for it.
+const zoneSorts: [ZoneSort, string, string, string][] = [["mine", "My order (drag to arrange)", "as arranged", "reversed"], ["open", "Open now", "open first", "closed first"], ["east", "Time zone", "east to west", "west to east"], ["leads", "Leads", "fewest first", "most first"]];
 function ZoneClocks({ leads, current, now, region, onPick, disabled }: { leads: Lead[]; current: string | null; now: Date; region: CallingRegion | null; onPick: (zone: string) => void; disabled: boolean }) {
   const zones = new Map<string, { zone: string; count: number }>();
   for (const lead of leads) {
@@ -2420,22 +2477,124 @@ function ZoneClocks({ leads, current, now, region, onPick, disabled }: { leads: 
     entry.count += 1;
     zones.set(found.zone, entry);
   }
-  const rows = [...zones].sort((left, right) => right[1].count - left[1].count);
+  // Order picked by dragging, kept on this device; zones never placed go after, busiest first.
+  const [order, setOrder] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem("open-dialer-zone-order") || "[]"); } catch { return []; } });
+  const place = (key: string) => { const index = order.indexOf(key); return index < 0 ? Infinity : index; };
+  const [sort, setSort] = useState<ZoneSort>(() => { const saved = localStorage.getItem("open-dialer-zone-sort"); return zoneSorts.some(([value]) => value === saved) ? saved as ZoneSort : "mine"; });
+  const [descending, setDescending] = useState(() => localStorage.getItem("open-dialer-zone-sort-desc") === "1");
+  // Other sorts keep your order as the tie-breaker; descending flips the whole row.
+  const rank = (zone: string, count: number) => {
+    const clock = zoneClock(zone, now);
+    if (!clock || sort === "mine") return 0;
+    if (sort === "leads") return count;
+    const minutes = clock.hour * 60 + clock.minute;
+    if (sort === "open") return hoursNote(clock).open ? 0 : (8 * 60 - minutes + 24 * 60) % (24 * 60); // open first, then soonest to open
+    let offset = minutes - (now.getUTCHours() * 60 + now.getUTCMinutes()); // minutes ahead of UTC
+    if (offset > 14 * 60) offset -= 24 * 60;
+    if (offset <= -12 * 60) offset += 24 * 60;
+    return -offset; // east to west
+  };
+  const rows = [...zones].sort((left, right) => place(left[0]) - place(right[0]) || right[1].count - left[1].count).sort((left, right) => rank(left[1].zone, left[1].count) - rank(right[1].zone, right[1].count));
+  if (descending) rows.reverse();
+  const pickSort = (value: ZoneSort) => { setSort(value); localStorage.setItem("open-dialer-zone-sort", value); };
+  const pickDescending = (value: boolean) => { setDescending(value); localStorage.setItem("open-dialer-zone-sort-desc", value ? "1" : "0"); };
+  const [dragging, setDragging] = useState<string | null>(null);
+  const settle = useRef(0);
+  // Moves a zone to where another one is; while dragging the row rearranges live and is only saved on drop.
+  const move = (key: string, to: string, after: boolean, save = true) => {
+    if (key === to) return;
+    const keys = rows.map(([item]) => item).filter((item) => item !== key);
+    keys.splice(keys.indexOf(to) + (after ? 1 : 0), 0, key);
+    setOrder(keys);
+    if (save) { localStorage.setItem("open-dialer-zone-order", JSON.stringify(keys)); pickSort("mine"); pickDescending(false); }
+  };
+  // Dragging always arranges your own order, starting from what's on screen; letting go outside the row undoes it.
+  const undoDrag = () => {
+    setDragging(null);
+    try { setOrder(JSON.parse(localStorage.getItem("open-dialer-zone-order") || "[]")); } catch { setOrder([]); }
+    const saved = localStorage.getItem("open-dialer-zone-sort");
+    setSort(zoneSorts.some(([value]) => value === saved) ? saved as ZoneSort : "mine");
+    setDescending(localStorage.getItem("open-dialer-zone-sort-desc") === "1");
+  };
+  // Zones switched off with the settings button, kept on this device. Stored as hidden so a new zone shows up by itself.
+  const [hidden, setHidden] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem("open-dialer-hidden-zones") || "[]"); } catch { return []; } });
+  const toggle = (zone: string) => {
+    const next = hidden.includes(zone) ? hidden.filter((item) => item !== zone) : [...hidden, zone];
+    setHidden(next);
+    localStorage.setItem("open-dialer-hidden-zones", JSON.stringify(next));
+  };
+  const labelFor = (zone: string) => {
+    const name = zoneName(zone);
+    return rows.filter(([, row]) => zoneName(row.zone) === name).length > 1 ? `${name} · ${zone.split("/").pop()!.replace(/_/g, " ")}` : name;
+  };
+  const shown = rows.filter(([key]) => !hidden.includes(key));
+  // Cards slide to their new places instead of jumping (FLIP: compare each card's spot before and after a reorder).
+  const cards = useRef(new Map<string, HTMLLIElement>());
+  const spots = useRef(new Map<string, number>());
+  const sequence = shown.map(([key]) => key).join("|");
+  useLayoutEffect(() => {
+    const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    for (const [key, card] of cards.current) {
+      const was = spots.current.get(key);
+      spots.current.set(key, card.offsetLeft);
+      if (!still && was !== undefined && was !== card.offsetLeft) card.animate([{ transform: `translateX(${was - card.offsetLeft}px)` }, { transform: "none" }], { duration: 200, easing: "ease-out" });
+    }
+  }, [sequence]);
   return (
-    <ul className="zone-clocks" aria-label="Local times where your leads are">
-      {rows.map(([key, { zone, count }]) => {
-        const name = zoneName(zone);
-        const label = rows.filter(([, row]) => zoneName(row.zone) === name).length > 1 ? `${name} · ${zone.split("/").pop()!.replace(/_/g, " ")}` : name;
-        const clock = zoneClock(zone, now);
-        if (!clock) return null;
-        const note = hoursNote(clock);
-        return (
-          <li key={key} className={`${note.open ? "is-open" : ""}${zone === current ? " is-current" : ""}`}>
-            <button type="button" disabled={disabled} aria-pressed={region?.kind === "zone" && region.value === zone} onClick={() => onPick(zone)}><i aria-hidden="true" /><span className="zone-clocks__name">{label}</span> <b>{clock.label}</b> <span>{count} lead{count === 1 ? "" : "s"} · {note.text}</span></button>
-          </li>
-        );
-      })}
-    </ul>
+    <div className="zone-clocks-row">
+      <ul className="zone-clocks" aria-label="Local times where your leads are" onDragOver={(event) => { if (dragging) event.preventDefault(); }} onDrop={(event) => { event.preventDefault(); localStorage.setItem("open-dialer-zone-order", JSON.stringify(rows.map(([item]) => item))); pickSort("mine"); pickDescending(false); }}>
+        {shown.map(([key, { zone, count }]) => {
+          const clock = zoneClock(zone, now);
+          if (!clock) return null;
+          const note = hoursNote(clock);
+          return (
+            <li key={key} ref={(card) => { if (card) cards.current.set(key, card); else cards.current.delete(key); }} className={`${note.open ? "is-open" : ""}${zone === current ? " is-current" : ""}${dragging === key ? " is-dragging" : ""}`}
+              draggable onDragStart={(event) => { event.dataTransfer.effectAllowed = "move"; event.dataTransfer.setData("text/plain", key); setDragging(key); setOrder(rows.map(([item]) => item)); setSort("mine"); setDescending(false); }}
+              onDragOver={(event) => {
+                if (!dragging) return;
+                event.preventDefault();
+                // Wait for the last slide to finish, or a card sliding under the pointer would swap straight back.
+                if (key === dragging || performance.now() < settle.current) return;
+                const keys = shown.map(([item]) => item);
+                move(dragging, key, keys.indexOf(dragging) < keys.indexOf(key), false);
+                settle.current = performance.now() + 220;
+              }}
+              onDragEnd={undoDrag}>
+              <button type="button" disabled={disabled} title="Drag to move, or Alt + arrow keys"
+                onKeyDown={(event) => { if (!event.altKey || (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) return; event.preventDefault(); const button = event.currentTarget; const index = shown.findIndex(([item]) => item === key); const next = shown[index + (event.key === "ArrowLeft" ? -1 : 1)]; if (next) { move(key, next[0], event.key === "ArrowRight"); requestAnimationFrame(() => button.focus()); } }} aria-pressed={region?.kind === "zone" && region.value === zone} aria-label={`${labelFor(zone)}, ${clock.label}, ${count} lead${count === 1 ? "" : "s"}, ${note.text}`} onClick={() => onPick(zone)}>
+                <span className="zone-clocks__top" aria-hidden="true"><span className="zone-clocks__label"><span className="zone-clocks__period">{clock.hour < 12 ? "AM" : "PM"}</span><span className="zone-clocks__name">{labelFor(zone)}</span></span><span className="zone-clocks__count">{count}</span></span>
+                <ClockFace zone={zone} />
+                <span className="zone-clocks__meta" aria-hidden="true">{note.text}</span>
+              </button>
+            </li>
+          );
+        })}
+        {!shown.length && <li className="zone-clocks__empty">{rows.length ? "Every time zone is switched off. Pick some with the settings button." : "No leads with a state yet."}</li>}
+      </ul>
+      {rows.length > 0 && (
+        <RowMenu label="Sort the clocks" icon={<ArrowUpDown size={18} aria-hidden="true" />}>
+          {() => {
+            const [, , up, down] = zoneSorts.find(([value]) => value === sort)!;
+            const mark = (on: boolean) => on ? <Check size={16} aria-hidden="true" /> : <span className="zone-clocks__box" aria-hidden="true" />;
+            return <>
+              <span className="zone-clocks__menu-label">Sort by</span>
+              {zoneSorts.map(([value, label]) => <button key={value} type="button" role="menuitemradio" aria-checked={sort === value} onClick={() => pickSort(value)}>{mark(sort === value)}{label}</button>)}
+              <span className="zone-clocks__menu-label">Order</span>
+              <button type="button" role="menuitemradio" aria-checked={!descending} onClick={() => pickDescending(false)}>{mark(!descending)}Ascending<small>{up}</small></button>
+              <button type="button" role="menuitemradio" aria-checked={descending} onClick={() => pickDescending(true)}>{mark(descending)}Descending<small>{down}</small></button>
+            </>;
+          }}
+        </RowMenu>
+      )}
+      {rows.length > 0 && (
+        <RowMenu label="Choose which time zones to show" icon={<Settings2 size={18} aria-hidden="true" />}>
+          {() => <>
+            {rows.map(([key, { zone, count }]) => <button key={key} type="button" role="menuitemcheckbox" aria-checked={!hidden.includes(key)} onClick={() => toggle(key)}>{hidden.includes(key) ? <span className="zone-clocks__box" aria-hidden="true" /> : <Check size={16} aria-hidden="true" />}{labelFor(zone)}<small>{count}</small></button>)}
+            {hidden.length > 0 && <p><button type="button" className="text-link" onClick={() => { setHidden([]); localStorage.removeItem("open-dialer-hidden-zones"); }}>Show all</button></p>}
+          </>}
+        </RowMenu>
+      )}
+    </div>
   );
 }
 
@@ -2714,7 +2873,7 @@ function CallsChart({ calls, range: chartDays = 14, onOpenCalls }: { calls: Call
   );
 }
 
-// The last 14 days as a slim bar row above the day's numbers; today is the highlighted bar. Hover a bar for its count.
+// The last 14 days as a slim bar row above the day's numbers, busier days in a deeper theme accent; today is outlined. Hover a bar for its count.
 function CallStrip({ calls, onOpen }: { calls: CallRecord[]; onOpen: () => void }) {
   const days = dailyCalls(calls, 14);
   const peak = Math.max(1, ...days.map((day) => day.calls));
@@ -2726,7 +2885,7 @@ function CallStrip({ calls, onOpen }: { calls: CallRecord[]; onOpen: () => void 
       <div className="call-strip__bars" role="img" aria-label={`Calls per day over the last 14 days: ${days.map((day) => day.calls).join(", ")}`}>
         {days.map((day, index) => (
           <i key={day.key} className={index === days.length - 1 ? "is-today" : ""} title={`${index === days.length - 1 ? "Today" : label(day.date)}: ${day.calls} call${day.calls === 1 ? "" : "s"}`}>
-            <b style={{ height: `${day.calls ? 15 + (day.calls / peak) * 85 : 0}%` }} />
+            <b style={{ height: `${day.calls ? 15 + (day.calls / peak) * 85 : 0}%`, "--level": `${Math.round(30 + (day.calls / peak) * 70)}%` } as CSSProperties} />
           </i>
         ))}
       </div>
@@ -2774,7 +2933,6 @@ function DashboardBanner({ state, selected, setup, onStart, onAddLead, onGuide, 
       </div>
       <div className="dash-banner__body">
         <div className="dash-banner__main">
-        <div className="region-picker__heading"><b>Calling windows</b><span>Choose a time zone or state to filter the queue · 8 AM–9 PM local time</span></div>
         <ZoneClocks leads={available} current={zone ? zone.zone : null} now={now} region={region} onPick={(area) => pick("zone", area)} disabled={calling} />
         {region && <div className="region-picker__active"><span>Showing {region.kind === "state" ? stateZones.find(([code]) => code === region.value)?.[1] || region.value : zoneName(region.value)} · {available.filter((lead) => matchesCallingRegion(lead, region)).length} in queue</span><button type="button" className="text-link" disabled={calling} onClick={() => onRegionChange(null)}>Show all areas</button></div>}
         {suggestion && !calling && <div className="region-picker__suggestion"><span>More time to call: <b>{zoneName(suggestion.area)}</b> · {suggestion.count} in queue · {suggestion.clock?.label}</span><button type="button" className="text-link" onClick={() => pick("zone", suggestion.area)}>View leads</button></div>}
@@ -3114,7 +3272,7 @@ function Queue({
             const lines = automationSteps("lead", selected, state.automations, state.campaignSettings || {}).flatMap(({ campaign, step }) => (step.type === "say" && step.text.trim() ? [{ campaign, text: step.text }] : []));
             return lines.length > 0 && (
               <section className="automation-lines" aria-label="From your automations">
-                {lines.map((line, index) => <blockquote className="script-say" key={index}><ScriptInline text={line.text} lead={selected} variables={state.campaignSettings?.[line.campaign]?.variables} /></blockquote>)}
+                {lines.map((line, index) => <blockquote className="script-say" key={index}><ScriptInline text={line.text} lead={selected} variables={scriptMappings(state.campaignSettings?.[line.campaign])} /></blockquote>)}
               </section>
             );
           })()}
@@ -3127,7 +3285,7 @@ function Queue({
                   <button type="button" className="quiet-button" onClick={() => onEditScript(scriptCampaign)}>Edit script</button>
                   {cleanable && <button type="button" className="quiet-button" disabled={cleaning} onClick={() => void clean(cleanupItems([selected], state.campaignSettings || {}, true, campaign), true)}><Sparkles size={16} aria-hidden="true" /> {cleaning ? "Cleaning…" : "Regenerate"}</button>}
                 </div>
-                {script.script && <ScriptView text={script.script} lead={selected} variables={script.variables} />}
+                {script.script && <ScriptView text={script.script} lead={selected} variables={scriptMappings(script)} />}
                 {script.pdf && !script.script && <PdfPages campaign={scriptCampaign} />}
               </div>
             </details>
@@ -3618,7 +3776,31 @@ function variableValue(source: string, lead: Lead) {
   if (source.startsWith("detail:")) return lead.details?.[source.slice(7)]?.trim() || "";
   return "";
 }
+function scriptMappings(config: CampaignSettings | undefined) {
+  return { ...config?.variables, ...Object.fromEntries(Object.entries(config?.smartVariables || {}).map(([name, value]) => [name, `smart:${JSON.stringify(value)}`])) };
+}
+function smartForLead(config: SmartVariable, lead: Lead | undefined, now = new Date()) {
+  const field = lead && config.field ? variableValue(config.field, lead) : "";
+  let hours: ReturnType<typeof hoursStatus> | null = null;
+  if (lead && config.source === "open") {
+    const zone = leadZone(lead)?.zone;
+    const text = Object.entries(lead.details || {}).find(([key]) => /hours|opening|open time|working time/i.test(key))?.[1];
+    const week = text ? parseHours(text) : null;
+    if (zone && week) { const clock = nowIn(zone, now); if (week.has(clock.day)) hours = hoursStatus(week, clock.day, clock.minute); }
+  }
+  return smartValue(config, now, lead ? leadZone(lead)?.zone : undefined, field, hours ? (hours.open ? "Open" : "Closed") : "Unknown", (name) => smartLeadField(lead, name));
+}
+function smartLeadField(lead: Lead | undefined, name: string) {
+  if (!lead) return "";
+  const known = variableFields.find(([key, label]) => key.toLowerCase() === name.toLowerCase() || label.toLowerCase() === name.toLowerCase());
+  if (known) return variableValue(known[0], lead);
+  return Object.entries(lead.details || {}).find(([key]) => key.toLowerCase() === name.toLowerCase())?.[1] || "";
+}
 function rawVariable(name: string, lead: Lead | undefined, variables: Record<string, string> | undefined) {
+  const configured = variables?.[name];
+  if (configured?.startsWith("smart:")) {
+    try { return smartForLead(JSON.parse(configured.slice(6)), lead); } catch { return ""; }
+  }
   if (!lead) return "";
   const source = variables?.[name] || guessVariable(name, Object.keys(lead.details || {}));
   return source ? variableValue(source, lead) : "";
@@ -3626,7 +3808,7 @@ function rawVariable(name: string, lead: Lead | undefined, variables: Record<str
 // The AI-cleaned version when there is one for this exact value, else the value as imported.
 function fillVariable(name: string, lead: Lead | undefined, variables: Record<string, string> | undefined) {
   const raw = rawVariable(name, lead, variables);
-  const spoken = lead?.spoken?.[name];
+  const spoken = variables?.[name]?.startsWith("smart:") ? undefined : lead?.spoken?.[name];
   return spoken && spoken.from === raw ? spoken.text : raw;
 }
 // The campaign whose script a lead's call screen shows: its first campaign with a script.
@@ -3673,6 +3855,8 @@ function ScriptInline({ text, lead, variables }: { text: string; lead?: Lead; va
 }
 
 function ScriptView({ text, lead, variables }: { text: string; lead?: Lead; variables?: Record<string, string> }) {
+  const [, setClock] = useState(0);
+  useEffect(() => { const timer = window.setInterval(() => setClock((value) => value + 1), 30_000); return () => window.clearInterval(timer); }, []);
   const lines = text.replace(/\r\n/g, "\n").split("\n");
   const blocks: ReactNode[] = [];
   let list: string[] = [];
@@ -3760,7 +3944,7 @@ function parseScriptBlocks(text: string) {
 
 const escapeHtml = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 // **bold** shows as bold while editing; {{variables}} show as chips that delete as one piece.
-const variableChip = (name: string) => `<span class="se-var" contenteditable="false">{{${escapeHtml(name)}}}</span>`;
+const variableChip = (name: string) => `<span class="se-var" contenteditable="false" role="button" tabindex="0" title="Edit this variable">{{${escapeHtml(name)}}}</span>`;
 const inlineToHtml = (text: string) => escapeHtml(text).replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>").replace(/\{\{\s*([^{}]+?)\s*\}\}/g, (_, name) => variableChip(name));
 const isLabelText = (text: string) => text.trim().endsWith(":") && text.trim().length <= 70 && !/[.!?]\s/.test(text);
 
@@ -3797,7 +3981,7 @@ function serializeScript(editor: HTMLElement) {
   return lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
-function ScriptEditor({ initial, editorRef, onTextChange }: { initial: string; editorRef: { current: HTMLDivElement | null }; onTextChange?: (text: string) => void }) {
+function ScriptEditor({ initial, editorRef, onTextChange, onEditVariable }: { initial: string; editorRef: { current: HTMLDivElement | null }; onTextChange?: (text: string) => void; onEditVariable: (name: string) => void }) {
   const [empty, setEmpty] = useState(!initial.trim());
   const [variableOpen, setVariableOpen] = useState(false);
   const [variableName, setVariableName] = useState("");
@@ -3836,6 +4020,7 @@ function ScriptEditor({ initial, editorRef, onTextChange }: { initial: string; e
     setVariableName("");
     normalize();
     changed();
+    onEditVariable(clean);
   };
   useEffect(() => {
     const editor = editorRef.current;
@@ -3952,6 +4137,8 @@ function ScriptEditor({ initial, editorRef, onTextChange }: { initial: string; e
     markLabel(line);
   };
   const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    const chip = (event.target as HTMLElement).closest(".se-var");
+    if (chip && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); onEditVariable((chip.textContent || "").replace(/^\{\{|\}\}$/g, "").trim()); return; }
     const line = currentLine();
     if (!line) return;
     const type = (line.dataset.type || "p") as ScriptBlockType;
@@ -4081,6 +4268,7 @@ function ScriptEditor({ initial, editorRef, onTextChange }: { initial: string; e
         aria-label="Script"
         spellCheck
         onInput={onInput}
+        onClick={(event) => { const chip = (event.target as HTMLElement).closest(".se-var"); if (chip) onEditVariable((chip.textContent || "").replace(/^\{\{|\}\}$/g, "").trim()); }}
         onKeyDown={onKeyDown}
         onPaste={onPaste}
         data-placeholder="Type your script. Start a line with # for a section, > for what you say, - for a list."
@@ -4129,10 +4317,22 @@ function ScriptDialog({ campaign, initialTab = "script", scriptId, settings, col
   const [scriptName, setScriptName] = useState(editing?.name || `Script ${scripts.length + 1}`);
   const [text, setText] = useState(initialText);
   const [variables, setVariables] = useState<Record<string, string>>(settings.variables || {});
+  const [smartVariables, setSmartVariables] = useState<Record<string, SmartVariable>>(settings.smartVariables || {});
   const [clean, setClean] = useState<Record<string, CleanRule>>(settings.clean || {});
   const [bookingCriteria, setBookingCriteria] = useState(settings.bookingCriteria || []);
   const [criterion, setCriterion] = useState("");
-  const [tab, setTab] = useState<CampaignTab>(isNew ? "general" : initialTab);
+  const [tab, setTab] = useState<CampaignTab>(isNew ? "general" : initialTab === "variables" ? "script" : initialTab);
+  const [selectedVariable, setSelectedVariable] = useState<string | null>(initialTab === "variables" ? scriptVariables(initialText)[0] || null : null);
+  const settingsPanel = useRef<HTMLDivElement | null>(null);
+  const variablePanel = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!selectedVariable) return;
+    const frame = requestAnimationFrame(() => {
+      const panel = settingsPanel.current, target = variablePanel.current;
+      if (panel && target && target.getBoundingClientRect().top > panel.getBoundingClientRect().bottom - 150) panel.scrollTop += target.getBoundingClientRect().top - panel.getBoundingClientRect().top - 24;
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [selectedVariable]);
   const names = scriptVariables(text);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -4161,7 +4361,10 @@ function ScriptDialog({ campaign, initialTab = "script", scriptId, settings, col
     const used = new Set([...scriptVariables(script), ...scripts.filter((item) => item.id !== editing?.id).flatMap((item) => scriptVariables(item.script))]);
     const kept = Object.fromEntries(Object.entries(variables).filter(([key, source]) => source && used.has(key)));
     const rules = Object.fromEntries(Object.entries(clean).filter(([key, rule]) => used.has(key) && (rule.to.trim() || rule.notes.trim())));
-    void run(() => api("/api/campaigns/script", { method: "PUT", body: JSON.stringify({ campaign: name.trim(), script, scriptId: editing?.id || "new", scriptName: scriptName.trim(), variables: kept, clean: rules, value: value.replace(/[$,\s]/g, ""), bookingCriteria: [...bookingCriteria, criterion.trim()].filter(Boolean) }) }), isNew ? `${name.trim()} created.` : `${name.trim()} settings saved.`, true);
+    const smart = Object.fromEntries(Object.entries(smartVariables).filter(([key]) => used.has(key)));
+    if (Object.values(smart).some((item) => (item.source === "field" && !item.field) || (item.source === "formula" && !item.formula?.trim()) || item.rules.some((rule) => !rule.when.trim() || !rule.then.trim()))) return setError("Complete the Smart variable fields and rules before saving.");
+    for (const item of Object.values(smart)) if (item.source === "formula") { try { evaluateFormula(item.formula || "", new Date(), () => "", true); } catch (cause) { return setError(`Check the formula: ${cause instanceof Error ? cause.message : "Invalid formula."}`); } }
+    void run(() => api("/api/campaigns/script", { method: "PUT", body: JSON.stringify({ campaign: name.trim(), script, scriptId: editing?.id || "new", scriptName: scriptName.trim(), variables: kept, smartVariables: smart, clean: rules, value: value.replace(/[$,\s]/g, ""), bookingCriteria: [...bookingCriteria, criterion.trim()].filter(Boolean) }) }), isNew ? `${name.trim()} created.` : `${name.trim()} settings saved.`, true);
   };
   const upload = (file: File | undefined) => {
     if (!file) return;
@@ -4180,20 +4383,20 @@ function ScriptDialog({ campaign, initialTab = "script", scriptId, settings, col
         {error && <p className="form-error" role="alert">{error}</p>}
         <div className="campaign-settings__body">
           <nav className="campaign-settings__nav" aria-label="Campaign settings">
-            {([["general", "General"], ["script", "Script"], ["variables", "Variables"], ["booking", "Qualifiers"]] as [CampaignTab, string][]).map(([id, label]) => (
+            {([["general", "General"], ["script", "Script"], ["booking", "Qualifiers"]] as [CampaignTab, string][]).map(([id, label]) => (
               <button key={id} type="button" className={tab === id ? "is-active" : ""} aria-current={tab === id ? "page" : undefined} onClick={() => setTab(id)}>
-                {label}{id === "variables" && names.length > 0 && <small>{names.length}</small>}
+                {label}
               </button>
             ))}
           </nav>
-          <div className="campaign-settings__panel">
+          <div className="campaign-settings__panel" ref={settingsPanel}>
             <section hidden={tab !== "general"} className="campaign-settings__section">
               {isNew && <label>Campaign name<input value={name} onChange={(event) => setName(event.target.value)} placeholder="NC school districts" required autoFocus /></label>}
               <label><span>Deal value<small>for each won lead</small></span><input value={value} onChange={(event) => setValue(event.target.value)} inputMode="decimal" placeholder="$0" /></label>
               {!isNew && (
                 <label className="campaign-settings__check">
                   <input type="checkbox" checked={settings.transcribe !== false} onChange={(event) => void run(() => api("/api/campaigns/script", { method: "PUT", body: JSON.stringify({ campaign, transcribe: event.target.checked }) }), event.target.checked ? "Calls in this campaign will be transcribed when Live transcription is on." : "Calls in this campaign won't be transcribed.", false)} />
-                  <span>Transcribe calls in this campaign<small>When Live transcription is on in Settings → Features & costs ({money(prices.twilioTranscription.amount)} a minute)</small></span>
+                  <span>Transcribe calls in this campaign<small>When Live transcription is on in Settings → Live transcription ({money(prices.twilioTranscription.amount)} a minute)</small></span>
                 </label>
               )}
               {!isNew && (
@@ -4204,10 +4407,13 @@ function ScriptDialog({ campaign, initialTab = "script", scriptId, settings, col
               )}
               {isNew && <p className="campaign-settings__hint">Next, write the script. Put {"{{variables}}"} where each lead's details go; you'll match them to your CSV's columns when you import the leads.</p>}
             </section>
-            <section hidden={tab !== "script"} className="campaign-settings__section">
+            <section hidden={tab !== "script"} className={`campaign-settings__section${selectedVariable && names.includes(selectedVariable) ? " is-editing-variable" : ""}`}>
               <label>Script name<input value={scriptName} onChange={(event) => setScriptName(event.target.value)} placeholder="Opener A" maxLength={60} /></label>
               <p className="campaign-settings__hint">{scripts.length > 1 || scriptId === "new" ? "Pick which script the call screen shows on the Scripts page." : "Shows on the call screen for every lead in this campaign."}</p>
-              <ScriptEditor initial={initialText} editorRef={editorRef} onTextChange={setText} />
+              <ScriptEditor initial={initialText} editorRef={editorRef} onTextChange={setText} onEditVariable={setSelectedVariable} />
+              <p className="campaign-settings__hint">Click a highlighted variable in the script to change its value, or choose one below. Use the Variable button above to add one.</p>
+              {names.length > 0 && <div className="script-variable-picker" aria-label="Variables in this script">{names.map((variable) => <button type="button" key={variable} className={`se-var${selectedVariable === variable ? " is-selected" : ""}`} aria-pressed={selectedVariable === variable} onClick={() => setSelectedVariable((current) => current === variable ? null : variable)}>{`{{${variable}}}`}</button>)}</div>}
+              {selectedVariable && names.includes(selectedVariable) && <div ref={variablePanel}><VariableCard key={selectedVariable} variable={selectedVariable} campaign={campaign} source={variables[selectedVariable] || ""} columns={columns} leads={leads} rule={clean[selectedVariable]} smart={smartVariables[selectedVariable]} aiReady={aiReady} onSource={(source) => setVariables((current) => ({ ...current, [selectedVariable]: source }))} onRule={(rule) => setClean((current) => { const next = { ...current }; if (rule) next[selectedVariable] = rule; else delete next[selectedVariable]; return next; })} onSmart={(smart) => { setSmartVariables((current) => { const next = { ...current }; if (smart) next[selectedVariable] = smart; else delete next[selectedVariable]; return next; }); if (smart) setClean((current) => { const next = { ...current }; delete next[selectedVariable]; return next; }); }} /></div>}
               <div className="script-dialog__pdf">
                 <FileText size={18} aria-hidden="true" />
                 {settings.pdf ? (
@@ -4224,27 +4430,6 @@ function ScriptDialog({ campaign, initialTab = "script", scriptId, settings, col
                   </>
                 )}
               </div>
-            </section>
-            <section hidden={tab !== "variables"} className="campaign-settings__section">
-              {names.length ? (
-                <>
-                  <p className="campaign-settings__hint">Pick what fills each variable on a call. Give an example of how you'd say it and AI cleans each lead's value while you call.{!aiReady && " Add an AI key in Settings, AI to turn that on."}</p>
-                  {names.map((variable) => (
-                    <VariableCard
-                      key={variable}
-                      variable={variable}
-                      campaign={campaign}
-                      source={variables[variable] || ""}
-                      columns={columns}
-                      leads={leads}
-                      rule={clean[variable]}
-                      aiReady={aiReady}
-                      onSource={(source) => setVariables((current) => ({ ...current, [variable]: source }))}
-                      onRule={(rule) => setClean((current) => { const next = { ...current }; if (rule) next[variable] = rule; else delete next[variable]; return next; })}
-                    />
-                  ))}
-                </>
-              ) : <p className="campaign-settings__hint">No variables yet. Add one in the script with the Variable button, like {"{{first_name}}"}.</p>}
             </section>
             <section hidden={tab !== "booking"} className="campaign-settings__section">
               <p className="campaign-settings__hint">Add the criteria a lead should meet before booking. Leave the list empty to open the booking page straight away.</p>
@@ -4426,7 +4611,38 @@ function VoicemailsPage({ vault, automations, settings, campaigns, defaultCampai
 }
 
 // One variable: where its value comes from, and (optionally) how AI should clean it, with a try-out on real leads.
-function VariableCard({ variable, campaign, source, columns, leads, rule, aiReady, onSource, onRule }: { variable: string; campaign: string; source: string; columns: string[]; leads: Lead[]; rule?: CleanRule; aiReady: boolean; onSource: (source: string) => void; onRule: (rule: CleanRule | null) => void }) {
+function SmartVariableEditor({ config, columns, leads, onChange }: { config: SmartVariable; columns: string[]; leads: Lead[]; onChange: (config: SmartVariable) => void }) {
+  const [leadId, setLeadId] = useState(leads[0]?.id || "");
+  const [previewTime, setPreviewTime] = useState("");
+  const lead = leads.find((item) => item.id === leadId);
+  const previewAt = previewTime ? new Date(previewTime) : new Date();
+  const preview = smartForLead(config, lead, previewAt);
+  let formulaError = "";
+  if (config.source === "formula" && config.formula?.trim()) {
+    try { smartFormulaValue(config, previewAt, lead ? leadZone(lead)?.zone : undefined, (name) => smartLeadField(lead, name)); }
+    catch (error) { formulaError = error instanceof Error ? error.message : "Couldn't calculate this formula."; }
+  }
+  const changeRule = (index: number, change: Partial<SmartVariable["rules"][number]>) => onChange({ ...config, rules: config.rules.map((item, i) => i === index ? { ...item, ...change } : item) });
+  const dateSource = ["weekday", "date", "month", "year"].includes(config.source);
+  return <div className="smart-variable">
+    <label>Calculate from<select value={config.source} onChange={(event) => onChange({ ...config, source: event.target.value as SmartSource, rules: [] })}>{smartSources.map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
+    {config.source === "field" ? <label>Lead field or CSV column<select value={config.field} onChange={(event) => onChange({ ...config, field: event.target.value })}><option value="">Choose a field</option><optgroup label="Lead fields">{variableFields.map(([key, label]) => <option key={key} value={key}>{label}</option>)}</optgroup>{columns.length > 0 && <optgroup label="CSV columns">{columns.map((column) => <option key={column} value={`detail:${column}`}>{column}</option>)}</optgroup>}</select></label> : config.source === "open" ? <p className="campaign-settings__hint">Uses the lead's opening hours and time zone. Missing or unreadable hours show Unknown.</p> : <label>Time zone<select value={config.zone} onChange={(event) => onChange({ ...config, zone: event.target.value as "lead" | "caller" })}><option value="lead">Lead's local time</option><option value="caller">My time (this device)</option></select></label>}
+    {config.source === "formula" && <><label>Formula<textarea rows={3} value={config.formula || ""} onChange={(event) => onChange({ ...config, formula: event.target.value })} placeholder={'=IF(WEEKDAY(TODAY()+4,2)>5,"this weekend",TEXT(TODAY()+4,"dddd"))'} maxLength={1000} /><small>Use TODAY, IF, WEEKDAY, TEXT, DAY, MONTH, YEAR, AND, OR and FIELD. For a CSV column, use FIELD("Website").</small></label>{formulaError && <p className="form-error" role="alert">{formulaError}</p>}</>}
+    {dateSource && <label>Days from today<input type="number" min={-365} max={365} step={1} value={config.offset} onChange={(event) => onChange({ ...config, offset: Math.max(-365, Math.min(365, Math.trunc(Number(event.target.value) || 0))) })} /><small>Use 0 for today, 4 for four days from now, or a negative number for days ago.</small></label>}
+    <div className="smart-variable__rules"><b>Choose different words</b><small>Rules are checked from top to bottom. The first match is used.</small>
+      {config.rules.map((item, index) => <div className="smart-variable__rule" key={index}>
+        <label>When {config.source === "weekday" ? <select value={item.when} onChange={(event) => changeRule(index, { when: event.target.value })}><option value="">Choose a day</option>{["Weekend", "Weekday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"].map((day) => <option key={day}>{day}</option>)}</select> : config.source === "open" ? <select value={item.when} onChange={(event) => changeRule(index, { when: event.target.value })}><option value="">Choose a status</option>{["Open", "Closed", "Unknown"].map((status) => <option key={status}>{status}</option>)}</select> : <input value={item.when} onChange={(event) => changeRule(index, { when: event.target.value })} placeholder={config.source === "field" ? "Value, (empty), or (not empty)" : "Value to match"} maxLength={200} />}</label>
+        <label>Use this text<input value={item.then} onChange={(event) => changeRule(index, { then: event.target.value })} placeholder="e.g. this weekend" maxLength={500} /></label>
+        <button type="button" className="quiet-button" onClick={() => onChange({ ...config, rules: config.rules.filter((_, i) => i !== index) })} aria-label={`Remove rule ${index + 1}`}>Remove</button>
+      </div>)}
+      <button type="button" className="quiet-button" disabled={config.rules.length >= 20} onClick={() => onChange({ ...config, rules: [...config.rules, { when: "", then: "" }] })}>Add rule</button>
+    </div>
+    <label>Otherwise or when unavailable<input value={config.fallback} onChange={(event) => onChange({ ...config, fallback: event.target.value })} placeholder="Leave empty to use the calculated value" maxLength={500} /><small>Used when no rule matches or the value is unavailable.</small></label>
+    <div className="smart-variable__preview"><b>Preview</b>{leads.length > 0 && <label>Lead<select value={leadId} onChange={(event) => setLeadId(event.target.value)}>{leads.map((item) => <option key={item.id} value={item.id}>{leadLabel(item)}</option>)}</select></label>}<label>Date and time on this device<input type="datetime-local" value={previewTime} onChange={(event) => setPreviewTime(event.target.value)} /><small>Leave empty to preview the current time.</small></label><p>{preview || (config.zone === "lead" && config.source !== "field" && (!lead || !leadZone(lead)) ? "Lead time zone is unknown. Set a time zone or choose My time." : "No value to show yet.")}</p></div>
+  </div>;
+}
+
+function VariableCard({ variable, campaign, source, columns, leads, rule, smart, aiReady, onSource, onRule, onSmart }: { variable: string; campaign: string; source: string; columns: string[]; leads: Lead[]; rule?: CleanRule; smart?: SmartVariable; aiReady: boolean; onSource: (source: string) => void; onRule: (rule: CleanRule | null) => void; onSmart: (config: SmartVariable | null) => void }) {
   const mapping = source ? { [variable]: source } : {};
   const raws = [...new Set(leads.map((lead) => rawVariable(variable, lead, mapping)).filter(Boolean))];
   const cleaned = leads.filter((lead) => { const raw = rawVariable(variable, lead, mapping); return raw && lead.spoken?.[variable]?.from === raw; }).length;
@@ -4445,6 +4661,9 @@ function VariableCard({ variable, campaign, source, columns, leads, rule, aiRead
   };
   return (
     <article className="variable-card">
+      <label className="variable-card__toggle"><input type="checkbox" checked={Boolean(smart)} onChange={(event) => onSmart(event.target.checked ? suggestedSmartVariable(variable) : null)} />Smart variable (Alpha) <small>{`{{${variable}}}`}</small></label>
+      {smart && <p className="campaign-settings__hint">Alpha: this is an early version. Check the preview before using it in a call.</p>}
+      {smart ? <SmartVariableEditor config={smart} columns={columns} leads={leads} onChange={onSmart} /> : <>
       <VariableMap names={[variable]} value={mapping} columns={columns} onChange={(next) => onSource(next[variable] || "")} auto={(name) => guessVariable(name, columns)} />
       {/* What this variable actually says on calls, from real leads, so you can judge whether it needs cleaning. */}
       <div className="variable-card__samples" aria-label={`Values of {{${variable}}} from your leads`}>
@@ -4470,7 +4689,7 @@ function VariableCard({ variable, campaign, source, columns, leads, rule, aiRead
           {preview.results && <ul className="variable-card__preview">{preview.results.map(([from, to], index) => <li key={index}><small>{from}</small><b>{to}</b></li>)}</ul>}
           <small className="variable-card__note">Changes apply to leads not cleaned yet. Leads already cleaned keep theirs until you regenerate.</small>
         </div>
-      )}
+      )}</>}
     </article>
   );
 }
@@ -5163,7 +5382,7 @@ function AutomationEditor({ automation, leads: allLeads, settings: allSettings, 
                   <label key={name}><input type="checkbox" checked={Boolean(draft.campaigns?.includes(name))} onChange={(event) => change({ ...draft, campaigns: event.target.checked ? [...(draft.campaigns || []), name] : (draft.campaigns || []).filter((item) => item !== name) })} /> {name}</label>
                 ))}
               </fieldset>
-              {selectedTriggers.includes("transcribed") && <p className="campaign-settings__hint">Call transcribed needs Live transcription switched on in Settings → Features & costs. It runs once the transcript is in and you've logged the outcome.</p>}
+              {selectedTriggers.includes("transcribed") && <p className="campaign-settings__hint">Call transcribed needs Live transcription switched on in Settings → Live transcription. It runs once the transcript is in and you've logged the outcome.</p>}
               {selectedTriggers.includes("sms_received") && <p className="campaign-settings__hint">Runs when the sender matches exactly one lead. Unknown or shared numbers and opt-out texts don't start this automation. Use Received text in an If step, or {"{{message}}"} in a message or prompt.</p>}
               {selectedTriggers.some((trigger) => trigger === "outcome" || trigger === "transcribed") && (
                 <fieldset className="flow-outcomes">
@@ -5885,7 +6104,7 @@ function setupSteps(state: State, localSetup: boolean): SetupStep[] {
     // so as a required step it flickered and could never tick off for good.
     ...(localSetup ? [{ done: Boolean(state.callbackReachable), title: "Start Open Dialer the easy way", body: "On your computer, start with Start Open Dialer.bat. It starts the app and opens a tunnel for Twilio. Keep its window open while you call.", target: null, action: "", optional: true }] : []),
     { done: state.leads.length > 0, title: "Add your leads", body: "New campaign: name it and write the script first, then import its CSV. Match the columns; only a phone number is required. Leads → Import CSV works too.", target: "campaigns", action: "Open Campaigns", screen: "campaigns", spot: "new-campaign" },
-    { done: scripts, title: "Set up each campaign", body: "Settings on a campaign card, or Campaigns → Scripts in the sidebar for every campaign's script at a glance. General: what a won deal is worth. Script: type {{name}} or ((NAME)) where lead details go, or use the Variable button. Variables: what fills each one, with real examples from your leads, and Clean with AI to make messy values sound natural.", target: "campaigns", action: "Open Campaigns", optional: true, screen: "campaigns", spot: "campaign-settings,new-campaign" },
+    { done: scripts, title: "Set up each campaign", body: "Settings on a campaign card, or Campaigns → Scripts in the sidebar for every campaign's script at a glance. Script: use the Variable button to add a variable, then click it to choose what fills it or add rules.", target: "campaigns", action: "Open Campaigns", optional: true, screen: "campaigns", spot: "campaign-settings,new-campaign" },
     { done: Boolean(state.settings?.fields?.length), title: "Add custom fields", body: "Extra details your team fills in on every lead, like Territory. They show on each lead's form, in the CSV import, and as script variables.", target: "settings", action: "Open Settings", optional: true, screen: "settings", spot: "settings-fields" },
     { done: Boolean(state.ai?.ready), title: "Connect AI", body: "Turns on Open Dialer's AI features, like cleaning script variables and Ask AI in automations. Pick Groq (fast and free), paste a key (the link opens Groq's keys page) and press Check and save.", target: "settings", action: "Open Settings", optional: true, screen: "settings", spot: "settings-ai" },
     { done: Boolean(state.settings?.bookingUrl), title: "Add your booking link", body: "Your Calendly or Cal.com link, so Book a call opens it during a call. The links there take you to your event types to copy it.", target: "settings", action: "Open Settings", optional: true, screen: "settings", spot: "settings-booking" },
@@ -6366,6 +6585,7 @@ function Settings({
   onOpenLead,
   incomingActive,
   onOpenCalls,
+  onOpenVoicemails,
   onRunSetup,
 }: {
   initialPage?: SettingsPage;
@@ -6379,6 +6599,7 @@ function Settings({
   onOpenLead: (id: string) => void;
   incomingActive: boolean;
   onOpenCalls: () => void;
+  onOpenVoicemails: () => void;
   fullState: State;
   fields?: string[];
   campaignSettings: Record<string, CampaignSettings>;
@@ -6493,7 +6714,7 @@ function Settings({
     general: [
       { title: "Getting started", items: [{ id: "setup", label: "Setup", icon: BadgeCheck }, { id: "roadmap", label: "Roadmap", icon: Workflow }] },
       { title: "Costs", items: [{ id: "costs", label: "Features & costs", icon: ChartColumn }] },
-      { title: "Calling", items: [{ id: "audio", label: "Audio", icon: Volume2 }, { id: "numbers", label: "Phone numbers", icon: Phone }, { id: "incoming", label: "Incoming calls and texts", icon: Phone }, { id: "booking", label: "Booking link", icon: CalendarPlus }] },
+      { title: "Calling", items: [{ id: "audio", label: "Audio", icon: Volume2 }, { id: "numbers", label: "Phone numbers", icon: Phone }, { id: "incoming", label: "Incoming calls and texts", icon: Phone }, { id: "transcription", label: "Live transcription", icon: ClipboardList }, { id: "sms", label: "Text messages", icon: MessageSquare }, { id: "voicemail", label: "Voicemail drops", icon: Voicemail }, { id: "booking", label: "Booking link", icon: CalendarPlus }] },
       { title: "Integrations", items: [{ id: "ai", label: "AI", icon: Sparkles }, { id: "email", label: "Email", icon: Mail }] },
       { title: "Workspace", items: [{ id: "team", label: "Team", icon: Users }, { id: "fields", label: "Custom fields", icon: SlidersHorizontal }, { id: "logs", label: "Logs", icon: ClipboardList }] },
     ],
@@ -6532,7 +6753,7 @@ function Settings({
             <h2>Appearance</h2>
             <p>How Open Dialer looks on this device. The theme button at the bottom of the sidebar switches too.</p>
             <div className="appearance-grid" role="radiogroup" aria-label="Theme">
-              {themes.map(({ value, label, icon: Icon, shot, note }) => (
+              {settingsThemes.map(({ value, label, icon: Icon, shot, note }) => (
                 <button key={value} type="button" role="radio" aria-checked={appearance === value} className={`appearance-card${appearance === value ? " is-active" : ""}`} onClick={() => onTheme(value)}>
                   <img src={shot} alt={`Open Dialer in the ${label} theme`} loading="lazy" />
                   <span className="appearance-card__body">
@@ -6719,7 +6940,7 @@ function Settings({
       </article>
           </section>
         ) : (
-          <SettingsPanel page={page} fullState={fullState} onOpen={(next) => setPage(next)} me={me} workspace={workspace} team={team} emailReady={emailReady} onSignOut={onSignOut} connection={connection} onNotice={onNotice} bookingUrl={bookingUrl} ai={ai} campaignSettings={campaignSettings} leads={leads} savedFields={fields} onRefresh={onRefresh} />
+          <SettingsPanel page={page} fullState={fullState} onOpenVoicemails={onOpenVoicemails} me={me} workspace={workspace} team={team} emailReady={emailReady} onSignOut={onSignOut} connection={connection} onNotice={onNotice} bookingUrl={bookingUrl} ai={ai} campaignSettings={campaignSettings} leads={leads} savedFields={fields} onRefresh={onRefresh} />
         )}
         </div>
       </div>
@@ -6732,12 +6953,12 @@ function ScriptVariablesList({ settings, leads }: { settings: Record<string, Cam
   const label = (source: string) => variableFields.find(([key]) => key === source)?.[1] || (source ? `Column: ${source.replace(/^detail:/, "")}` : "Not set");
   const rows = Object.entries(settings).flatMap(([campaign, config]) => {
     const columns = [...new Set(leads.filter((lead) => lead.campaigns?.includes(campaign)).flatMap((lead) => Object.keys(lead.details || {})))];
-    return scriptVariables(config.script || "").map((name) => ({ name, campaign, source: config.variables?.[name] || guessVariable(name, columns), picked: Boolean(config.variables?.[name]), ai: Boolean(config.clean?.[name]) }));
+    return scriptVariables(config.script || "").map((name) => ({ name, campaign, source: config.variables?.[name] || guessVariable(name, columns), smart: config.smartVariables?.[name], picked: Boolean(config.variables?.[name]), ai: Boolean(config.clean?.[name]) }));
   });
   return (
     <div className="script-variables-list">
       <h3>Script variables</h3>
-      <p>The {"{{variables}}"} in your campaign scripts. Change where one fills from, or how AI cleans it, in that campaign's Settings, Variables.</p>
+      <p>The {"{{variables}}"} in your campaign scripts. Click a variable in the campaign's script editor to change it.</p>
       {rows.length ? (
         <table>
           <thead><tr><th>Variable</th><th>Campaign</th><th>Fills from</th><th>AI cleanup</th></tr></thead>
@@ -6746,7 +6967,7 @@ function ScriptVariablesList({ settings, leads }: { settings: Record<string, Cam
               <tr key={`${row.campaign}:${row.name}`}>
                 <td><span className="se-var">{`{{${row.name}}}`}</span></td>
                 <td>{row.campaign}</td>
-                <td>{label(row.source)}{row.source && !row.picked ? <small> (automatic)</small> : null}</td>
+                <td>{row.smart ? `Smart (Alpha): ${smartSources.find(([key]) => key === row.smart?.source)?.[1] || row.smart.source}` : <>{label(row.source)}{row.source && !row.picked ? <small> (automatic)</small> : null}</>}</td>
                 <td>{row.ai ? "On" : "Off"}</td>
               </tr>
             ))}
@@ -6796,18 +7017,39 @@ function FeatureSwitch({ label, checked, disabled, onChange }: { label: string; 
   );
 }
 
-function CostsSettings({ state, onOpen, onRefresh, onNotice }: { state: State; onOpen: (page: SettingsPage) => void; onRefresh: () => Promise<unknown>; onNotice: (message: string) => void }) {
+function FeaturePreference({ label, description, setting, enabled, onRefresh, onNotice }: { label: string; description: string; setting: keyof Features; enabled: boolean; onRefresh: () => Promise<unknown>; onNotice: (message: string) => void }) {
+  const [busy, setBusy] = useState(false);
+  const change = async (next: boolean) => {
+    setBusy(true);
+    try {
+      await api("/api/settings/features", { method: "PATCH", body: JSON.stringify({ [setting]: next }) });
+      await onRefresh();
+    } catch (error) { onNotice(error instanceof Error ? error.message : "Couldn't save this setting."); }
+    finally { setBusy(false); }
+  };
+  return <div className="incoming-preference"><div><b>{label}</b><p>{description}</p></div><FeatureSwitch label={label} checked={enabled} disabled={busy} onChange={(next) => void change(next)} /></div>;
+}
+
+function FeatureSettings({ page, state, onRefresh, onNotice }: { page: "transcription" | "sms"; state: State; onRefresh: () => Promise<unknown>; onNotice: (message: string) => void }) {
+  const on = featuresOf(state);
+  if (page === "sms") return <section className="settings-panel"><span className="panel-kicker">Calling</span><h2>Text messages</h2><p>Control whether automations can send texts from your Twilio number. Incoming texts and manual messages are managed separately.</p><FeaturePreference label="Text messages in automations" description="When off, text steps in automations are skipped." setting="sms" enabled={on.sms} onRefresh={onRefresh} onNotice={onNotice} /><p>US texting may require 10DLC registration in Twilio. Configure incoming texts under Incoming calls and texts.</p></section>;
+  return <section className="settings-panel"><span className="panel-kicker">Calling</span><h2>Live transcription</h2><p>Twilio transcribes both sides of calls made in this app. Transcription is billed per minute by Twilio and can be stopped during a call.</p>
+    <FeaturePreference label="Live transcription" description="Enable transcription for calls, including transcript-based automations." setting="transcription" enabled={on.transcription} onRefresh={onRefresh} onNotice={onNotice} />
+    {on.transcription && <><FeaturePreference label="Show live captions" description="Show the transcript during calls." setting="captions" enabled={on.captions} onRefresh={onRefresh} onNotice={onNotice} /><FeaturePreference label="Save transcripts in call history" description="When off, transcripts are used for automations and then deleted." setting="saveTranscripts" enabled={on.saveTranscripts} onRefresh={onRefresh} onNotice={onNotice} /></>}
+    <p>Individual campaigns can opt out in their General settings.</p>
+  </section>;
+}
+
+function CostsSettings({ state }: { state: State }) {
   const on = featuresOf(state);
   const [hours, setHours] = useState(3);
   const [days, setDays] = useState(22);
-  const set = async (change: Partial<Features>) => {
-    try {
-      await api("/api/settings/features", { method: "PATCH", body: JSON.stringify(change) });
-      await onRefresh();
-    } catch (error) {
-      onNotice(error instanceof Error ? error.message : "Couldn't save that switch.");
-    }
-  };
+  const [included, setIncluded] = useState({ calling: true, transcription: on.transcription, ai: on.ai, email: true, sms: on.sms, voicemail: true, booking: true, automations: true });
+  const [texts, setTexts] = useState(0);
+  const [smsFees, setSmsFees] = useState(0);
+  const [aiCost, setAiCost] = useState(0);
+  const [emailCost, setEmailCost] = useState(0);
+  const [bookingCost, setBookingCost] = useState(0);
   const browser = usesAppPhone(state.connection);
   const perMinute = prices.twilioCall.amount + (browser ? prices.twilioBrowser.amount : 0);
   // This month so far, from the app's own call log.
@@ -6816,58 +7058,51 @@ function CostsSettings({ state, onOpen, onRefresh, onNotice }: { state: State; o
   const talkMinutes = thisMonth.reduce((sum, call) => sum + billedMinutes(call.seconds), 0);
   const heardMinutes = thisMonth.filter((call) => call.transcribing).reduce((sum, call) => sum + billedMinutes(call.seconds), 0);
   const soFar = (state.connection ? prices.twilioNumber.amount : 0) + talkMinutes * perMinute + heardMinutes * prices.twilioTranscription.amount;
-  // What a month would cost with the switches as they are now.
+  // The calculator is independent of the saved feature settings.
   const planMinutes = hours * 60 * days;
-  const plan = { calling: planMinutes * perMinute, transcription: on.transcription ? planMinutes * prices.twilioTranscription.amount : 0, number: prices.twilioNumber.amount };
+  const plan = { calling: included.calling ? planMinutes * perMinute : 0, transcription: included.transcription ? planMinutes * prices.twilioTranscription.amount : 0, number: included.calling ? prices.twilioNumber.amount : 0, sms: included.sms ? texts * prices.twilioSms.amount + smsFees : 0, ai: included.ai ? aiCost : 0, email: included.email ? emailCost : 0, booking: included.booking ? bookingCost : 0 };
   const oldest = Object.values(prices).map((item) => item.checked).sort()[0];
   const stale = Date.now() - new Date(oldest).getTime() > 90 * 86_400_000;
-  const rows: { name: string; what: string; price: ReactNode; control: ReactNode; extra?: ReactNode }[] = [
+  const rows: { key: keyof typeof included; name: string; what: string; price: ReactNode }[] = [
     {
+      key: "calling",
       name: "Calling",
       what: "Twilio phone number and call minutes. Your own Twilio account bills you directly.",
       price: <><PriceTag text={`${money(prices.twilioNumber.amount)} a month for the number`} /><PriceTag text={`${money(perMinute)} a minute${browser ? " (call + in-app audio)" : ""}`} /></>,
-      control: <button type="button" className="text-link" onClick={() => onOpen("numbers")}>Phone numbers</button>,
     },
     {
+      key: "transcription",
       name: "Live transcription",
       what: "Twilio writes down both sides while you talk. No audio is recorded. Needed for Call transcribed automations. Works on calls made in this app.",
       price: <PriceTag text={`${money(prices.twilioTranscription.amount)} a minute, only on transcribed calls`} />,
-      control: <FeatureSwitch label="Live transcription" checked={on.transcription} onChange={(next) => void set({ transcription: next })} />,
-      extra: on.transcription && (
-        <div className="feature-row__sub">
-          <label><input type="checkbox" checked={on.captions} onChange={(event) => void set({ captions: event.target.checked })} /> Show live captions on the call screen</label>
-          <label><input type="checkbox" checked={on.saveTranscripts} onChange={(event) => void set({ saveTranscripts: event.target.checked })} /> Save transcripts in call history <small>(off: used for automations, then deleted)</small></label>
-          <small>A campaign can opt out in its Settings, General. You can also stop it during a call.</small>
-        </div>
-      ),
     },
     {
+      key: "ai",
       name: "AI (Groq or OpenRouter)",
       what: "Powers every AI feature in Open Dialer, like cleaning script variables and Ask AI in automations, plus new ones as they arrive. Uses your own key.",
       price: <PriceTag text="Free to start" free />,
-      control: <>{state.ai?.ready ? <button type="button" className="text-link" onClick={() => onOpen("ai")}>Key saved</button> : <button type="button" className="text-link" onClick={() => onOpen("ai")}>Add a key</button>}<FeatureSwitch label="AI" checked={on.ai} onChange={(next) => void set({ ai: next })} /></>,
     },
     {
-      name: "Email (Resend)",
-      what: "Required. Sends team invites and password resets from your own domain.",
+      key: "email",
+      name: "Email",
+      what: "Send lead emails through Gmail or Resend. Resend also sends team invites and password resets.",
       price: <PriceTag text="Free to start" free />,
-      control: <>{state.email?.saved || state.email?.envFallback ? <button type="button" className="text-link" onClick={() => onOpen("email")}>Sender set</button> : <button type="button" className="text-link" onClick={() => onOpen("email")}>Add a key</button>}</>,
     },
     {
+      key: "sms",
       name: "Text messages (SMS)",
-      what: "Send text steps in automations, from your Twilio number. US texting needs 10DLC registration in Twilio first. Off: those steps are skipped.",
+      what: "Send texts from your Twilio number. US texting may need 10DLC registration in Twilio.",
       price: <><PriceTag text={`about ${money(prices.twilioSms.amount)} a text`} /><PriceTag text={prices.twilioSms.setup} /></>,
-      control: <FeatureSwitch label="Text messages" checked={on.sms} onChange={(next) => void set({ sms: next })} />,
     },
-    { name: "Voicemail drop", what: "Plays one of your recordings to the lead's voicemail and hangs up. Only the call minutes you're already on.", price: <PriceTag text="Free" free />, control: null },
-    { name: "Booking link", what: "Opens your own Calendly or Cal.com page during a call.", price: <PriceTag text="Free" free />, control: <button type="button" className="text-link" onClick={() => onOpen("booking")}>Booking link</button> },
-    { name: "Automations", what: "Run inside this app. Steps that use AI, email, texts or transcription cost what those do.", price: <PriceTag text="Free" free />, control: null },
+    { key: "voicemail", name: "Voicemail drop", what: "Plays one of your recordings to the lead's voicemail and hangs up. Only the call minutes you're already on.", price: <PriceTag text="No additional app cost" free /> },
+    { key: "booking", name: "Booking link", what: "Opens your own Calendly or Cal.com page during a call. Your booking provider may charge separately.", price: <PriceTag text="No additional app cost" free /> },
+    { key: "automations", name: "Automations", what: "Run inside this app. Steps that use AI, email, texts or transcription cost what those do.", price: <PriceTag text="No additional app cost" free /> },
   ];
   return (
     <section className="settings-panel costs">
       <span className="panel-kicker">Workspace</span>
       <h2>Features & costs</h2>
-      <p>What each part of Open Dialer costs, and a switch for everything that isn't free. Prices are the providers' list prices; you pay them directly, not through Open Dialer.</p>
+      <p>Explore what's included and estimate your costs. Providers bill you directly; these are estimates based on their list prices.</p>
       <div className="costs-summary">
         <article>
           <small>This month so far</small>
@@ -6876,19 +7111,26 @@ function CostsSettings({ state, onOpen, onRefresh, onNotice }: { state: State; o
         </article>
         <article>
           <small>A month like this</small>
-          <b>about {money(plan.calling + plan.transcription + plan.number)}</b>
+          <b>about {money(Object.values(plan).reduce((sum, amount) => sum + amount, 0))}</b>
           <span className="costs-plan">
             <label><input type="number" min={0} max={12} step={0.5} value={hours} onChange={(event) => setHours(Math.max(0, Number(event.target.value) || 0))} /> hours of talk a day</label>
             <label><input type="number" min={0} max={31} value={days} onChange={(event) => setDays(Math.max(0, Number(event.target.value) || 0))} /> days</label>
           </span>
-          <span>Calling {money(plan.calling)}{on.transcription ? ` · transcription ${money(plan.transcription)}` : ""} · number {money(plan.number)}</span>
+          <span>Based on the features selected below. {included.transcription ? "All talk time is assumed to be transcribed. " : ""}Provider fees and usage not entered below are excluded.</span>
         </article>
       </div>
+      <h3 className="costs__features-heading">Features and pricing</h3>
+      <p className="costs__calculator-note">Choose what to include in this estimate. These switches do not change your settings.</p>
       <div className="feature-rows">
         {rows.map((row) => (
           <article className="feature-row" key={row.name}>
-            <div className="feature-row__text"><b>{row.name}</b><span>{row.what}</span><span className="feature-row__prices">{row.price}</span>{row.extra}</div>
-            <div className="feature-row__control">{row.control}</div>
+            <div className="feature-row__text"><b>{row.name}</b><span>{row.what}</span>
+              {included[row.key] && row.key === "sms" && <div className="costs-inputs"><label>Texts per month<input type="number" min={0} step={1} value={texts} onChange={(event) => setTexts(Math.max(0, Number(event.target.value) || 0))} /></label><label>Monthly registration fees ($)<input type="number" min={0} step="0.01" value={smsFees} onChange={(event) => setSmsFees(Math.max(0, Number(event.target.value) || 0))} /></label><small>Enter your monthly 10DLC fees if applicable. One-time registration fees are excluded.</small></div>}
+              {included[row.key] && row.key === "ai" && <div className="costs-inputs"><label>Estimated AI provider cost per month ($)<input type="number" min={0} step="0.01" value={aiCost} onChange={(event) => setAiCost(Math.max(0, Number(event.target.value) || 0))} /></label><small>Enter your provider's estimate; rates vary by model and usage.</small></div>}
+              {included[row.key] && row.key === "email" && <div className="costs-inputs"><label>Estimated email provider cost per month ($)<input type="number" min={0} step="0.01" value={emailCost} onChange={(event) => setEmailCost(Math.max(0, Number(event.target.value) || 0))} /></label><small>Enter your provider's estimate if your plan has a cost.</small></div>}
+              {included[row.key] && row.key === "booking" && <div className="costs-inputs"><label>Booking provider cost per month ($)<input type="number" min={0} step="0.01" value={bookingCost} onChange={(event) => setBookingCost(Math.max(0, Number(event.target.value) || 0))} /></label></div>}
+            </div>
+            <div className="feature-row__aside"><FeatureSwitch label={`Include ${row.name} in estimate`} checked={included[row.key]} onChange={(next) => setIncluded((current) => ({ ...current, [row.key]: next }))} /><div className="feature-row__prices">{row.price}</div></div>
           </article>
         ))}
       </div>
@@ -6956,44 +7198,73 @@ function EmailSettings({ email, gmail, gmailConfigured, onRefresh, onNotice }: {
   );
 }
 
+function CallWorkspace({ lead, callId, campaign, settings, automations, transcription, captions, onEditScript, onOpenPdf }: { lead: Lead; callId?: string; campaign: string; settings: Record<string, CampaignSettings>; automations: Automation[]; transcription: boolean; captions: boolean; onEditScript: (campaign: string, tab?: CampaignTab) => void; onOpenPdf: (campaign: string) => void }) {
+  const config = settings[campaign];
+  const lines = automationSteps("lead", lead, automations, settings).flatMap(({ campaign, step }) => step.type === "say" && step.text.trim() ? [{ campaign, text: step.text }] : []);
+  const [barSpace, setBarSpace] = useState(120);
+  useEffect(() => { window.scrollTo({ top: 0, behavior: "instant" }); }, []);
+  useEffect(() => {
+    const bar = document.querySelector<HTMLElement>(".in-call-bar");
+    if (!bar) return;
+    const measure = () => setBarSpace(Math.max(16, Math.ceil(window.innerHeight - bar.getBoundingClientRect().top + 12)));
+    const observer = new ResizeObserver(measure);
+    observer.observe(bar); window.addEventListener("resize", measure); measure();
+    return () => { observer.disconnect(); window.removeEventListener("resize", measure); };
+  }, []);
+  const reason = !transcription ? "Live transcription is off in Settings → Live transcription." : !captions ? "Live captions are off in Settings → Live transcription." : config?.transcribe === false ? "Transcription is off for this campaign." : "";
+  return <div className="call-workspace" aria-label="Call widgets" style={{ "--call-workspace-bottom": `${barSpace}px` } as CSSProperties}>
+    <section className="call-widget call-script-widget" aria-label="Script widget">
+      <header className="call-widget__header"><div><h2>Script</h2><p>{campaign || "Current call"}</p></div>{campaign && <button type="button" className="quiet-button" onClick={() => onEditScript(campaign, "script")}>Edit script</button>}</header>
+      <div className="call-script-widget__body">
+        {lines.map((line, index) => <blockquote className="script-say" key={index}><ScriptInline text={line.text} lead={lead} variables={scriptMappings(settings[line.campaign])} /></blockquote>)}
+        {config?.script ? <ScriptView text={config.script} lead={lead} variables={scriptMappings(config)} /> : <p className="call-widget__empty">No script for this campaign yet.</p>}
+        {config?.pdf && <button type="button" className="quiet-button" onClick={() => onOpenPdf(campaign)}>Open {config.pdf.name}</button>}
+      </div>
+    </section>
+    <LiveCaptions key={callId || "preparing"} callId={callId} disabledReason={reason} />
+  </div>;
+}
+
 // Live captions while a transcribed call runs: both sides, newest at the bottom, and a way to stop it.
-function LiveCaptions({ callId }: { callId: string }) {
+function LiveCaptions({ callId, disabledReason }: { callId?: string; disabledReason: string }) {
   const [data, setData] = useState<{ on: boolean; stopped: boolean; lines: { who: string; text: string }[]; partial: Record<string, string> } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const end = useRef<HTMLDivElement>(null);
+  const [offline, setOffline] = useState(false);
+  const [following, setFollowing] = useState(true);
+  const linesRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
+    if (!callId || disabledReason) return;
     let alive = true;
+    let loaded = false;
     const tick = async () => {
       try {
         const next = await api<NonNullable<typeof data>>(`/api/calls/${callId}/transcript`);
-        if (alive) setData(next);
-      } catch { /* the call may not be saved yet */ }
+        if (alive) { loaded = true; setOffline(false); setData(next); }
+      } catch { if (alive && loaded) setOffline(true); /* the call may not be saved yet */ }
     };
     void tick();
     const timer = window.setInterval(tick, 1500);
     return () => { alive = false; window.clearInterval(timer); };
-  }, [callId]);
-  useEffect(() => end.current?.scrollIntoView({ block: "end" }), [data?.lines.length, data?.partial.you, data?.partial.lead]);
-  if (!data?.on) return null;
-  const partial = Object.entries(data.partial).filter(([, text]) => text);
+  }, [callId, disabledReason]);
+  useEffect(() => { const lines = linesRef.current; if (lines && following) lines.scrollTop = lines.scrollHeight; }, [data?.lines.length, data?.partial.you, data?.partial.lead, following]);
+  const partial = Object.entries(data?.partial || {}).filter(([, text]) => text);
   return (
-    <aside className="live-captions" aria-label="Live transcript" aria-live="polite">
-      <header>
-        <b>Live transcript</b>
-        {data.stopped ? <small>Stopped</small> : <button type="button" className="text-link" onClick={() => void api("/api/calls/transcript/stop", { method: "POST", body: JSON.stringify({ callId }) }).catch((cause) => setError(cause instanceof Error ? cause.message : "Couldn't stop it."))}>Stop transcribing</button>}
+    <aside className="call-widget live-captions" aria-label="Live transcript widget">
+      <header className="call-widget__header">
+        <div><h2>Live transcript</h2><p>{disabledReason ? "Not active" : offline ? "Connection interrupted · retrying" : data?.stopped ? "Transcription stopped" : "Following the conversation"}</p></div>
       </header>
-      {error && <p className="form-error" role="alert">{error}</p>}
-      <div className="live-captions__lines">
-        {!data.lines.length && !partial.length && <p className="live-captions__empty">Listening…</p>}
-        {data.lines.slice(-30).map((line, index) => <p key={index} className={`is-${line.who}`}><b>{line.who === "you" ? "You" : "Them"}</b> {line.text}</p>)}
-        {partial.map(([who, text]) => <p key={who} className={`is-${who} is-partial`}><b>{who === "you" ? "You" : "Them"}</b> {text}</p>)}
-        <div ref={end} />
-      </div>
+        {error && <p className="form-error" role="alert">{error}</p>}
+        <div className="live-captions__lines" ref={linesRef} role="log" aria-label="Conversation transcript" aria-live="off" tabIndex={0} onScroll={(event) => { const el = event.currentTarget; setFollowing(el.scrollHeight - el.scrollTop - el.clientHeight < 48); }}>
+          {disabledReason ? <p className="live-captions__empty">{disabledReason}</p> : !data ? <p className="live-captions__empty">Preparing transcript…</p> : !data.on ? <p className="live-captions__empty">Transcription is not active for this call.</p> : !data.lines.length && !partial.length && <p className="live-captions__empty">{data.stopped ? "Transcription stopped." : "Listening for the conversation…"}{!data.stopped && <small>What you and the lead say will appear here.</small>}</p>}
+          {data?.lines.map((line, index) => <div key={index} className={`live-captions__message ${line.who === "you" ? "is-you" : "is-lead"}`}><b>{line.who === "you" ? "You" : "Lead"}</b><p>{line.text}</p></div>)}
+          {partial.map(([who, text]) => <div key={who} className={`live-captions__message ${who === "you" ? "is-you" : "is-lead"} is-partial`}><b>{who === "you" ? "You" : "Lead"} · Listening</b><p>{text}</p></div>)}
+        </div>
+        <footer>{!following && <button type="button" className="text-link" onClick={() => setFollowing(true)}>Jump to latest</button>}{data?.on && !data.stopped && <button type="button" className="text-link" onClick={() => void api("/api/calls/transcript/stop", { method: "POST", body: JSON.stringify({ callId }) }).catch((cause) => setError(cause instanceof Error ? cause.message : "Couldn't stop it."))}>Stop transcribing</button>}</footer>
     </aside>
   );
 }
 
-function AiSettings({ ai, onRefresh, onNotice }: { ai: State["ai"]; onRefresh: () => Promise<unknown>; onNotice: (message: string) => void }) {
+function AiSettings({ ai, enabled, onRefresh, onNotice }: { ai: State["ai"]; enabled: boolean; onRefresh: () => Promise<unknown>; onNotice: (message: string) => void }) {
   const [provider, setProvider] = useState(ai?.provider || "groq");
   const [model, setModel] = useState(ai?.model || aiModels[ai?.provider || "groq"]);
   const [key, setKey] = useState("");
@@ -7024,6 +7295,7 @@ function AiSettings({ ai, onRefresh, onNotice }: { ai: State["ai"]; onRefresh: (
       <span className="panel-kicker">Workspace</span>
       <h2>AI</h2>
       <p>Powers every AI feature in Open Dialer: cleaning script variables, Ask AI in automations, and the ones still to come. Each feature sends only what it needs, like a variable's text or a call's transcript, never phone numbers.</p>
+      <FeaturePreference label="AI features" description="Allow AI features to use your configured provider." setting="ai" enabled={enabled} onRefresh={onRefresh} onNotice={onNotice} />
       <form className="settings-form" onSubmit={save}>
         {error && <p className="form-error" role="alert">{error}</p>}
         <label>
@@ -7133,7 +7405,7 @@ function AccountCheck() {
 function SettingsPanel({
   page,
   fullState,
-  onOpen,
+  onOpenVoicemails,
   me,
   workspace,
   team,
@@ -7149,7 +7421,7 @@ function SettingsPanel({
   onRefresh,
 }: {
   fullState: State;
-  onOpen: (page: SettingsPage) => void;
+  onOpenVoicemails: () => void;
   savedFields?: string[];
   ai: State["ai"];
   campaignSettings: Record<string, CampaignSettings>;
@@ -7214,8 +7486,10 @@ function SettingsPanel({
       </section>
     );
   }
-  if (page === "ai") return <AiSettings ai={ai} onRefresh={onRefresh} onNotice={onNotice} />;
-  if (page === "costs") return <CostsSettings state={fullState} onOpen={onOpen} onRefresh={onRefresh} onNotice={onNotice} />;
+  if (page === "ai") return <AiSettings ai={ai} enabled={featuresOf(fullState).ai} onRefresh={onRefresh} onNotice={onNotice} />;
+  if (page === "transcription" || page === "sms") return <FeatureSettings page={page} state={fullState} onRefresh={onRefresh} onNotice={onNotice} />;
+  if (page === "voicemail") return <section className="settings-panel"><span className="panel-kicker">Calling</span><h2>Voicemail drops</h2><p>Record and manage voicemail messages, then choose which recording to use for each campaign.</p><button type="button" className="quiet-button" onClick={onOpenVoicemails}>Manage voicemails</button></section>;
+  if (page === "costs") return <CostsSettings state={fullState} />;
   if (page === "email") return <EmailSettings email={fullState.email} gmail={fullState.gmail} gmailConfigured={Boolean(fullState.gmailConfigured)} onRefresh={onRefresh} onNotice={onNotice} />;
   if (page === "team") return <TeamSettings me={me} workspace={workspace} team={team} emailReady={emailReady} onRefresh={onRefresh} onNotice={onNotice} />;
   if (page === "companies") return <CompaniesSettings me={me} workspace={workspace} emailReady={emailReady} onNotice={onNotice} />;
@@ -7320,7 +7594,7 @@ function TeamSettings({ me, workspace, team, emailReady, onRefresh, onNotice }: 
       <ul className="team-list">
         {team.map((member) => (
           <li key={member.id}>
-            <span className="account-summary__avatar"><img src={`https://api.dicebear.com/7.x/notionists/svg?seed=${encodeURIComponent(member.id)}`} alt="" /></span>
+            <span className="account-summary__avatar"><img src={faceUrl(member)} alt="" /></span>
             <span><b>{member.name}{member.id === me.id ? " (you)" : ""}</b><small>{member.email}{member.pending ? " · invite not accepted yet" : ""}{member.serverRole ? ` · ${serverRoleLabels[member.serverRole]} of this Open Dialer` : ""}</small></span>
             {member.id === me.id || !canManagePerson(me, member) ? <em>{member.role === "owner" ? "Manager" : "Caller"}</em> : (
               <>
@@ -7357,7 +7631,7 @@ function useAdminCompanies(onNotice: (message: string) => void) {
   return [companies, load] as const;
 }
 // The "…" menu at the end of an admin row. Closes on a pick, a click elsewhere, or Escape.
-function RowMenu({ label, children }: { label: string; children: (close: () => void) => ReactNode }) {
+function RowMenu({ label, icon, children }: { label: string; icon?: ReactNode; children: (close: () => void) => ReactNode }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -7370,7 +7644,7 @@ function RowMenu({ label, children }: { label: string; children: (close: () => v
   }, [open]);
   return (
     <div className="row-menu" ref={box}>
-      <button type="button" className="icon-button" aria-label={label} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}><MoreHorizontal size={18} aria-hidden="true" /></button>
+      <button type="button" className="icon-button" aria-label={label} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>{icon || <MoreHorizontal size={18} aria-hidden="true" />}</button>
       {open && <div className="row-menu__list" role="menu">{children(() => setOpen(false))}</div>}
     </div>
   );
@@ -7567,7 +7841,7 @@ function AdminsSettings({ me, onRefresh, onNotice }: { me: Member; onRefresh: ()
             return (
               <div key={person.id} className="admin-table__row admin-table__row--admins" role="row">
                 <div role="cell" className="admin-table__person">
-                  <span className="account-summary__avatar"><img src={`https://api.dicebear.com/7.x/notionists/svg?seed=${encodeURIComponent(person.id)}`} alt="" /></span>
+                  <span className="account-summary__avatar"><img src={faceUrl(person)} alt="" /></span>
                   <span className="admin-table__main"><b>{person.name}{person.id === me.id && <span className="status status--quiet">You</span>}</b><small>{person.email}{person.pending ? " · invite not accepted yet" : ""}</small></span>
                 </div>
                 <div role="cell" className="admin-table__muted">{person.company}</div>
@@ -7681,8 +7955,11 @@ function ServerSettings({ onNotice }: { onNotice: (message: string) => void }) {
 }
 
 // Your own name and password, and signing out.
+// Random seeds, so the choices say nothing about the person; "Show more" deals a fresh set.
+const faceChoices = () => Array.from({ length: 12 }, () => Math.random().toString(36).slice(2, 10));
 function ProfileSettings({ me, onRefresh, onNotice, onSignOut }: { me: Member; onRefresh: () => Promise<unknown>; onNotice: (message: string) => void; onSignOut: () => void }) {
   const [name, setName] = useState(me.name);
+  const [faces, setFaces] = useState(faceChoices);
   const save = async (body: Record<string, unknown>, done: string, form?: HTMLFormElement) => {
     try {
       await api("/api/account", { method: "PATCH", body: JSON.stringify(body) });
@@ -7702,6 +7979,17 @@ function ProfileSettings({ me, onRefresh, onNotice, onSignOut }: { me: Member; o
         <label>Your name<input value={name} onChange={(event) => setName(event.target.value)} autoComplete="name" required /></label>
         <button className="primary-button" type="submit" disabled={name.trim() === me.name}>Save name</button>
       </form>
+      <h3>Profile picture</h3>
+      <div className="face-picker">
+        <span className="face-picker__current"><img src={faceUrl(me)} alt="Your profile picture" /></span>
+        <div className="face-picker__choices" role="group" aria-label="Pick a profile picture">
+          {faces.map((seed) => <button key={seed} type="button" aria-label="Use this picture" onClick={() => void save({ avatar: seed }, "Profile picture changed.")}><img src={faceUrl({ id: seed })} alt="" loading="lazy" /></button>)}
+        </div>
+        <div className="face-picker__actions">
+          <button type="button" className="quiet-button" onClick={() => setFaces(faceChoices())}><RotateCcw size={16} aria-hidden="true" /> Show more</button>
+          {me.avatar && <button type="button" className="quiet-button" onClick={() => void save({ avatar: "" }, "Back to your original picture.")}>Back to the original</button>}
+        </div>
+      </div>
       <h3>Change password</h3>
       <form className="settings-form" onSubmit={(event) => { event.preventDefault(); const form = event.currentTarget; const fields = Object.fromEntries(new FormData(form)); void save(fields, "Password changed. Other browsers are signed out.", form); }}>
         <label>Current password<input name="currentPassword" type="password" autoComplete="current-password" required /></label>

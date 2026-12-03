@@ -1,0 +1,48 @@
+/* Hacker theme: the dark theme in green, with rising 0s and 1s behind the app (matrix-rain.tsx) and moving digits
+   inside the logo's green parts. data-theme stays "dark", so every dark rule applies; only the tokens change here. */
+html[data-appearance="matrix"] {
+  --color-canvas: #040805;
+  --color-sidebar: #060b07;
+  --color-surface: #09110b;
+  --color-surface-raised: #0d170f;
+  --color-input: #070e09;
+  --color-border: #18301d;
+  --color-border-strong: #224128;
+  --color-text: #d8f7de;
+  --color-text-muted: #93b99c;
+  --color-text-faint: #6f957a;
+  --color-accent: #0e5a25;
+  --color-accent-hover: #13722f;
+  --color-accent-text: #7dffa1;
+  --color-on-accent: #d2ffde;
+  --color-accent-subtle: #0b2513;
+  --color-accent-border: #1c4d29;
+  --color-link: #5cf08a;
+  --color-focus: #5cf08a;
+  --chart-conversation: #22c55e;
+}
+/* The rain replaces the grid: the canvas sits under the app, so the shell itself is see-through. */
+html[data-appearance="matrix"] body { background: var(--color-canvas); }
+html[data-appearance="matrix"] .app-shell { position: relative; z-index: 1; background: transparent; }
+.matrix-rain { position: fixed; inset: 0; z-index: -1; width: 100%; height: 100%; pointer-events: none; opacity: 0.7; }
+
+/* Logo: white parts as they are; the green parts are a window onto 0s and 1s scrolling upward. */
+html[data-appearance="matrix"] .brand-logo { position: relative; background-image: url("/logo-matrix-base.png"); }
+html[data-appearance="matrix"] .brand-logo::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='42' height='48' font-family='monospace' font-size='8' font-weight='700'%3E%3Crect width='42' height='48' fill='%23127a36'/%3E%3Cg fill='%23e3ffea'%3E%3Ctext x='1' y='7'%3E1%3C/text%3E%3Ctext x='15' y='19'%3E0%3C/text%3E%3Ctext x='29' y='11'%3E1%3C/text%3E%3Ctext x='8' y='27'%3E0%3C/text%3E%3Ctext x='22' y='35'%3E1%3C/text%3E%3Ctext x='36' y='29'%3E0%3C/text%3E%3Ctext x='3' y='43'%3E1%3C/text%3E%3Ctext x='17' y='47'%3E0%3C/text%3E%3Ctext x='31' y='45'%3E1%3C/text%3E%3C/g%3E%3Cg fill='%234ade80'%3E%3Ctext x='8' y='15'%3E1%3C/text%3E%3Ctext x='22' y='5'%3E0%3C/text%3E%3Ctext x='36' y='17'%3E1%3C/text%3E%3Ctext x='1' y='33'%3E0%3C/text%3E%3Ctext x='15' y='39'%3E1%3C/text%3E%3Ctext x='29' y='25'%3E0%3C/text%3E%3C/g%3E%3C/svg%3E") 0 0 / 42px 48px repeat;
+  -webkit-mask: url("/logo-matrix-mask.png") left center / contain no-repeat;
+  mask: url("/logo-matrix-mask.png") left center / contain no-repeat;
+  animation: matrix-logo 2.4s linear infinite;
+}
+@keyframes matrix-logo { to { background-position: 0 -48px; } }
+@media (prefers-reduced-motion: reduce) { html[data-appearance="matrix"] .brand-logo::after { animation: none; } }
+
+/* Easter egg (Settings → Appearance, the second Hacker): the visitor, mirrored, flashes over the workspace (not the
+   sidebar), filling it edge to edge. Quick in, slower out; clicks go through it. */
+.hacker-visitor { position: fixed; inset: 0 0 0 var(--app-sidebar-width, 232px); z-index: 1000; pointer-events: none; background: linear-gradient(rgb(4 8 5 / 40%), rgb(4 8 5 / 40%)), #040805 url("/hacker-egg.webp") 75% center / cover no-repeat; /* the dark layer tones the bright picture down */ /* keeps the face in view when the workspace is narrow */ opacity: 0; visibility: hidden; transition: opacity 0.35s ease-out, visibility 0s 0.35s; }
+.hacker-visitor.is-showing { opacity: 1; visibility: visible; transition: opacity 0.15s ease-in, visibility 0s; }
+/* The gap between the two flashes: a hard cut, not a fade. */
+@media (max-width: 820px) { .hacker-visitor { left: 0; } }

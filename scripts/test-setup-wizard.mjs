@@ -47,6 +47,13 @@ try {
   assert.equal(await seen("ann"), true);
   assert.equal(stored("Northline").name, "Northline", "setting the flag leaves the name alone");
 
+  // Profile picture: a picked seed is kept and shown, anything else is refused, "" goes back to the original.
+  assert.equal((await api("ann", "/api/account", "PATCH", { avatar: "k3x9q2ab" })).status, 200);
+  assert.equal((await api("ann", "/api/state")).body.me.avatar, "k3x9q2ab");
+  assert.equal((await api("ann", "/api/account", "PATCH", { avatar: "../x" })).status, 400);
+  assert.equal((await api("ann", "/api/account", "PATCH", { avatar: "" })).status, 200);
+  assert.equal((await api("ann", "/api/state")).body.me.avatar, undefined);
+
   // A company added later starts unseen; an admin who opens it sees the wizard there and can close it.
   const added = await api("ann", "/api/companies", "POST", { company: "Acme", name: "Bob", email: "bob@example.test" });
   assert.equal(added.status, 201);

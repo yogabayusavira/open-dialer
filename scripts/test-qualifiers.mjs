@@ -21,9 +21,15 @@ async function request(path, method = "GET", body) {
 try {
   for (let i = 0; i < 50; i++) { try { await request("/api/session"); break; } catch (error) { if (i === 49) throw error; await new Promise((done) => setTimeout(done, 100)); } }
   assert.equal((await request("/api/setup", "POST", { name: "Owner", email: "owner@example.test", company: "Test", password: "test-password-123" })).status, 204);
+  const first = await request("/api/campaigns/script", "PUT", { campaign: "New campaign", script: "Hello" });
+  assert.equal(first.status, 200, "a script can be saved before adding a lead");
   const lead = (await request("/api/leads", "POST", { name: "Test", phone: "+12025550100", campaign: "Test" })).body;
   const campaign = await request("/api/campaigns/script", "PUT", { campaign: "Test", bookingCriteria: ["Right contact", "Series B"] });
   assert.deepEqual(campaign.body.bookingCriteria, ["Right contact", "Series B"], JSON.stringify(campaign));
+  const smart = { source: "weekday", zone: "lead", offset: 4, field: "", rules: [{ when: "Weekend", then: "this weekend" }], fallback: "" };
+  assert.deepEqual((await request("/api/campaigns/script", "PUT", { campaign: "Test", script: "Call on {{work_day}}", smartVariables: { work_day: smart } })).body.smartVariables.work_day, smart);
+  await request("/api/campaigns/script", "PUT", { campaign: "Test", bookingCriteria: ["Right contact", "Series B"] });
+  assert.deepEqual((await request("/api/state")).body.campaignSettings.Test.smartVariables.work_day, smart, "unrelated campaign changes preserve Smart variables");
   const flow = { id: "au_qualifier", name: "Qualifier test", on: true, trigger: "qualified", campaigns: ["Test"], nodes: [{ id: "trigger", step: null }, { id: "check", step: { type: "if", field: "qualifier:Series B", op: "is", value: "No" } }, { id: "stage", step: { type: "stage", stage: "Lost" } }], edges: [{ from: "trigger", port: "out", to: "check" }, { from: "check", port: "yes", to: "stage" }] };
   assert.equal((await request("/api/automations", "PUT", { automations: [flow] })).status, 200);
   assert.equal((await request("/api/qualifiers", "POST", { leadId: lead.id, campaign: "Test", answers: { "Right contact": true } })).status, 400);

@@ -1223,7 +1223,8 @@ body {
   scrollbar-color: #555550 #181817;
 }
 .app-shell {
-  grid-template-columns: 232px minmax(0, 1fr);
+  --app-sidebar-width: 232px;
+  grid-template-columns: var(--app-sidebar-width) minmax(0, 1fr);
   background: #111110;
 }
 .sidebar {

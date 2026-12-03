@@ -5,24 +5,27 @@
   <img src="docs/logo-light.png" alt="Open Dialer" height="72">
 </picture>
 
-**An outbound calling CRM you run yourself.**
+# Open Dialer (OpenDialer)
 
-[![Release](https://shieldcn.dev/badge/Release-1.1.0-f59e0b.svg?mode=dark)](https://github.com/yogabayusavira/open-dialer/releases/tag/v1.1.0)
+**A self-hosted, open-source calling CRM for sales teams.**
+
+[![Latest release](https://shieldcn.dev/badge/Release-1.1.0-f59e0b.svg?mode=dark)](https://github.com/yogabayusavira/open-dialer/releases/latest)
 [![Installer build](https://shieldcn.dev/github/ci/yogabayusavira/open-dialer.svg?workflow=installer.yml&mode=dark)](https://github.com/yogabayusavira/open-dialer/actions/workflows/installer.yml)
 [![License](https://shieldcn.dev/github/license/yogabayusavira/open-dialer.svg?mode=dark)](NOTICE.md)
 <br>
-[![Windows installer](https://shieldcn.dev/badge/Windows-installer-0078D6.svg?logo=windows&mode=dark)](https://github.com/yogabayusavira/open-dialer/releases/tag/v1.1.0)
+[![Windows installer](https://shieldcn.dev/badge/Windows-installer-0078D6.svg?logo=windows&mode=dark)](https://github.com/yogabayusavira/open-dialer/releases/latest)
 [![Node.js 22+](https://shieldcn.dev/badge/Node.js-22%2B-339933.svg?logo=nodedotjs&mode=dark)](https://nodejs.org)
 [![PostgreSQL 17](https://shieldcn.dev/badge/PostgreSQL-17-4169E1.svg?logo=postgresql&mode=dark)](https://www.postgresql.org)
 [![Twilio Voice](https://shieldcn.dev/badge/Twilio-Voice-F22F46.svg?logo=twilio&mode=dark)](https://www.twilio.com/voice)
 
-[Download for Windows](https://github.com/yogabayusavira/open-dialer/releases/tag/v1.1.0) · [Deploy on a server](#deploy-on-a-server) · [Install with an AI agent](#install-it-with-an-ai-agent)
+[Download for Windows](https://github.com/yogabayusavira/open-dialer/releases/latest) · [Deploy on a server](#deploy-on-a-server) · [Install with an AI agent](#install-it-with-an-ai-agent)
 
 </div>
 
-Call leads from the browser through your own Twilio account, with call scripts, per-lead variables, voicemail drop,
-follow-ups, a pipeline, analytics and n8n-style automations. Every feature that costs money shows its price in
-Settings and can be switched off. Run it on your own computer or on a server.
+Open Dialer (also written OpenDialer) is an open-source sales dialer and CRM you can run on your own computer or server.
+Call leads from your browser with your own Twilio account, manage campaigns and follow-ups, send texts and emails, and
+build automations. It brings calling, lead management, a sales pipeline and a shared inbox together in one workspace.
+Optional paid services and their costs are listed in Settings.
 
 ## Features
 
@@ -69,27 +72,18 @@ incoming message routing that needs separate configuration.
 
 ## Screenshots
 
-<p align="center"><img src="docs/screenshots/dialer.png" alt="The dialer: calling windows by time zone, the lead list, and the lead's details, local time and opening hours" width="900"></p>
-<p align="center"><sub>The dialer: calling windows by time zone, who you're calling, their local time and opening hours, pinned details and the script.</sub></p>
+<p align="center"><img src="docs/screenshots/dialer-light.png" alt="Open Dialer in Light theme, showing calling windows and a lead's details" width="900"></p>
+<p align="center"><sub>The dialer in Light: calling windows, the lead queue and the selected lead.</sub></p>
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/screenshots/automations.png" alt="An automation on the canvas: call outcome, an If with Yes and No branches to two texts, and a wait then follow-up"><br><sub>Automations: connect nodes into branches, like an If that texts each kind of lead differently.</sub></td>
-    <td width="50%"><img src="docs/screenshots/pipeline.png" alt="The pipeline board with stages"><br><sub>Pipeline: drag leads between stages; deal values add up.</sub></td>
-  </tr>
-  <tr>
-    <td width="50%"><img src="docs/screenshots/leads.png" alt="The leads list"><br><sub>Leads: who to call next, follow-ups and the do-not-call list.</sub></td>
-    <td width="50%"><img src="docs/screenshots/features-and-costs.png" alt="Settings, Features and costs"><br><sub>Features & costs: what each part costs, with a switch for paid extras.</sub></td>
-  </tr>
-  <tr>
-    <td width="50%"><img src="docs/screenshots/campaigns.png" alt="Campaign cards"><br><sub>Campaigns: each with its script, leads and settings.</sub></td>
-    <td width="50%"><img src="docs/screenshots/dashboard.png" alt="The dashboard"><br><sub>Dashboard: today's calls, follow-ups and results.</sub></td>
-  </tr>
-  <tr>
-    <td width="50%"><img src="docs/screenshots/scripts.png" alt="A campaign's scripts with calls, connects and meeting rate for each"><br><sub>Scripts: several per campaign, each with its own calls, connects and meeting rate.</sub></td>
-    <td width="50%"><img src="docs/screenshots/voicemails.png" alt="Recorded voicemails with what each one says and its campaign tag"><br><sub>Voicemails: record once, tag the campaign, see what each one says.</sub></td>
+    <td width="50%"><img src="docs/screenshots/dialer-dark.png" alt="Open Dialer in Dark theme"><br><sub>Dark theme</sub></td>
+    <td width="50%"><img src="docs/screenshots/dialer-playstation.png" alt="Open Dialer in PlayStation theme"><br><sub>PlayStation theme</sub></td>
   </tr>
 </table>
+
+<p align="center"><img src="docs/screenshots/composer-playstation.png" alt="Email composer with a sample follow-up, shown in PlayStation theme" width="900"></p>
+<p align="center"><sub>Compose a follow-up from Unibox.</sub></p>
 
 <sub>Screenshots use made-up businesses and 555 numbers.</sub>
 
@@ -135,7 +129,7 @@ The Windows setup wizard installs Node.js, PostgreSQL and cloudflared for you. W
 
 ## Install on Windows
 
-1. Download **`OpenDialerSetup.exe`** from the [1.1.0 release](https://github.com/yogabayusavira/open-dialer/releases/tag/v1.1.0).
+1. Download **`OpenDialerSetup.exe`** from the [latest release](https://github.com/yogabayusavira/open-dialer/releases/latest).
 2. Run it. Windows may say "Windows protected your PC" because the installer isn't code-signed yet: click
    **More info → Run anyway**.
 3. The wizard shows what it will install (each with a link to read more) and asks where to install. Pick a drive with
