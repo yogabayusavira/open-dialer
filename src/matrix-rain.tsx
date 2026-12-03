@@ -50,15 +50,16 @@ export function MatrixRain() {
   return <canvas ref={ref} className="matrix-rain" aria-hidden="true" />;
 }
 
-// Easter-egg Hacker theme: every few minutes there's a small chance a visitor flashes over the whole screen and
-// fades away. pressing ; outside a text box brings it at once (for testing); ?visitor shows it two seconds after load.
+// Easter-egg Hacker theme: every few minutes there's a small chance a visitor flashes over the workspace twice, like a
+// double take (0.5 s, a 0.15 s blink, 0.3 s), then fades away. Pressing ; outside a text box brings it at once (for
+// testing); ?visitor shows it two seconds after load.
 export function HackerVisitor() {
-  const [showing, setShowing] = useState(false);
+  const [phase, setPhase] = useState<"off" | "on" | "blink">("off");
   useEffect(() => {
     let timer = 0;
     const later = (min: number, max: number, next: () => void) => { timer = window.setTimeout(next, (min + Math.random() * (max - min)) * 1000); };
-    const show = () => { setShowing(true); later(0.5, 0.5, hide); };
-    const hide = () => { setShowing(false); wait(); };
+    const show = () => { setPhase("on"); later(0.5, 0.5, () => { setPhase("blink"); later(0.15, 0.15, () => { setPhase("on"); later(0.3, 0.3, hide); }); }); };
+    const hide = () => { setPhase("off"); wait(); };
     const wait = () => later(120, 300, () => (Math.random() < 0.3 ? show() : wait()));
     if (new URLSearchParams(window.location.search).has("visitor")) later(2, 2, show);
     else wait();
@@ -66,5 +67,5 @@ export function HackerVisitor() {
     window.addEventListener("keydown", onKey);
     return () => { window.clearTimeout(timer); window.removeEventListener("keydown", onKey); };
   }, []);
-  return <div className={`hacker-visitor${showing ? " is-showing" : ""}`} aria-hidden="true" />;
+  return <div className={`hacker-visitor${phase === "on" ? " is-showing" : phase === "blink" ? " is-blink" : ""}`} aria-hidden="true" />;
 }
