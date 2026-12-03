@@ -93,6 +93,7 @@ import {
   CaseSensitive,
   Maximize2,
   Minimize2,
+  ArrowUpDown,
 } from "lucide-react";
 import { Call, Device } from "@twilio/voice-sdk";
 import { hoursStatus, nowIn, parseHours } from "./hours";
@@ -1173,11 +1174,23 @@ function App() {
       setListening("off");
     }
   }, [state?.settings?.features?.incomingCalls, incoming, activeCall, listening]);
+  // Every 15 s where new calls and messages matter most, otherwise every minute so the Unibox badge still turns up.
   useEffect(() => {
-    if (listening !== "ready" && screen !== "calls" && screen !== "unibox") return;
-    const timer = window.setInterval(() => void refresh(), 15000);
+    const busy = listening === "ready" || screen === "calls" || screen === "unibox";
+    const timer = window.setInterval(() => { if (busy || !document.hidden) void refresh(); }, busy ? 15000 : 60000);
     return () => window.clearInterval(timer);
   }, [listening, screen]);
+  // Unread Unibox messages: anything received after you last had the Unibox open on this device.
+  // shortcut: kept per device, not per account; move to the server if people use several computers.
+  const [uniboxSeen, setUniboxSeen] = useState(() => localStorage.getItem("open-dialer-unibox-seen") || "");
+  const received = (state?.messages || []).filter((message) => message.direction !== "outgoing");
+  const unread = received.filter((message) => message.at > uniboxSeen).length;
+  const newest = received.reduce((latest, message) => (message.at > latest ? message.at : latest), "");
+  useEffect(() => {
+    if (screen !== "unibox" || !newest || newest <= uniboxSeen) return;
+    setUniboxSeen(newest);
+    localStorage.setItem("open-dialer-unibox-seen", newest);
+  }, [screen, newest, uniboxSeen]);
   const hungUpByMe = useRef(false);
   // Set while a voicemail drop is under way, so the hang-up that follows logs it instead of asking.
   const droppedVoicemail = useRef<string | null>(null);
@@ -1539,6 +1552,7 @@ function App() {
               >
                 <Icon size={18} />
                 <span>{label}</span>
+                {id === "unibox" && unread > 0 && <b aria-label={`${unread} new`}>{unread > 99 ? "99+" : unread}</b>}
                 {id === "tasks" && followUps.length + (state.tasks || []).filter((task) => !task.doneAt).length > 0 && <b>{followUps.length + (state.tasks || []).filter((task) => !task.doneAt).length}</b>}
               </button>
             </Fragment>
@@ -2452,7 +2466,8 @@ function ClockFace({ zone }: { zone: string }) {
   );
 }
 type ZoneSort = "mine" | "open" | "east" | "leads";
-const zoneSorts: [ZoneSort, string][] = [["mine", "My order (drag to arrange)"], ["open", "Open now first"], ["east", "Time zone, east to west"], ["leads", "Most leads"]];
+// Each sort with what ascending and descending mean for it.
+const zoneSorts: [ZoneSort, string, string, string][] = [["mine", "My order (drag to arrange)", "as arranged", "reversed"], ["open", "Open now", "open first", "closed first"], ["east", "Time zone", "east to west", "west to east"], ["leads", "Leads", "fewest first", "most first"]];
 function ZoneClocks({ leads, current, now, region, onPick, disabled }: { leads: Lead[]; current: string | null; now: Date; region: CallingRegion | null; onPick: (zone: string) => void; disabled: boolean }) {
   const zones = new Map<string, { zone: string; count: number }>();
   for (const lead of leads) {
@@ -2466,11 +2481,12 @@ function ZoneClocks({ leads, current, now, region, onPick, disabled }: { leads: 
   const [order, setOrder] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem("open-dialer-zone-order") || "[]"); } catch { return []; } });
   const place = (key: string) => { const index = order.indexOf(key); return index < 0 ? Infinity : index; };
   const [sort, setSort] = useState<ZoneSort>(() => { const saved = localStorage.getItem("open-dialer-zone-sort"); return zoneSorts.some(([value]) => value === saved) ? saved as ZoneSort : "mine"; });
-  // Other sorts keep your order as the tie-breaker.
+  const [descending, setDescending] = useState(() => localStorage.getItem("open-dialer-zone-sort-desc") === "1");
+  // Other sorts keep your order as the tie-breaker; descending flips the whole row.
   const rank = (zone: string, count: number) => {
     const clock = zoneClock(zone, now);
     if (!clock || sort === "mine") return 0;
-    if (sort === "leads") return -count;
+    if (sort === "leads") return count;
     const minutes = clock.hour * 60 + clock.minute;
     if (sort === "open") return hoursNote(clock).open ? 0 : (8 * 60 - minutes + 24 * 60) % (24 * 60); // open first, then soonest to open
     let offset = minutes - (now.getUTCHours() * 60 + now.getUTCMinutes()); // minutes ahead of UTC
@@ -2479,7 +2495,9 @@ function ZoneClocks({ leads, current, now, region, onPick, disabled }: { leads: 
     return -offset; // east to west
   };
   const rows = [...zones].sort((left, right) => place(left[0]) - place(right[0]) || right[1].count - left[1].count).sort((left, right) => rank(left[1].zone, left[1].count) - rank(right[1].zone, right[1].count));
+  if (descending) rows.reverse();
   const pickSort = (value: ZoneSort) => { setSort(value); localStorage.setItem("open-dialer-zone-sort", value); };
+  const pickDescending = (value: boolean) => { setDescending(value); localStorage.setItem("open-dialer-zone-sort-desc", value ? "1" : "0"); };
   const [dragging, setDragging] = useState<string | null>(null);
   const settle = useRef(0);
   // Moves a zone to where another one is; while dragging the row rearranges live and is only saved on drop.
@@ -2488,7 +2506,7 @@ function ZoneClocks({ leads, current, now, region, onPick, disabled }: { leads: 
     const keys = rows.map(([item]) => item).filter((item) => item !== key);
     keys.splice(keys.indexOf(to) + (after ? 1 : 0), 0, key);
     setOrder(keys);
-    if (save) { localStorage.setItem("open-dialer-zone-order", JSON.stringify(keys)); pickSort("mine"); }
+    if (save) { localStorage.setItem("open-dialer-zone-order", JSON.stringify(keys)); pickSort("mine"); pickDescending(false); }
   };
   // Dragging always arranges your own order, starting from what's on screen; letting go outside the row undoes it.
   const undoDrag = () => {
@@ -2496,6 +2514,7 @@ function ZoneClocks({ leads, current, now, region, onPick, disabled }: { leads: 
     try { setOrder(JSON.parse(localStorage.getItem("open-dialer-zone-order") || "[]")); } catch { setOrder([]); }
     const saved = localStorage.getItem("open-dialer-zone-sort");
     setSort(zoneSorts.some(([value]) => value === saved) ? saved as ZoneSort : "mine");
+    setDescending(localStorage.getItem("open-dialer-zone-sort-desc") === "1");
   };
   // Zones switched off with the settings button, kept on this device. Stored as hidden so a new zone shows up by itself.
   const [hidden, setHidden] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem("open-dialer-hidden-zones") || "[]"); } catch { return []; } });
@@ -2523,14 +2542,14 @@ function ZoneClocks({ leads, current, now, region, onPick, disabled }: { leads: 
   }, [sequence]);
   return (
     <div className="zone-clocks-row">
-      <ul className="zone-clocks" aria-label="Local times where your leads are" onDragOver={(event) => { if (dragging) event.preventDefault(); }} onDrop={(event) => { event.preventDefault(); localStorage.setItem("open-dialer-zone-order", JSON.stringify(rows.map(([item]) => item))); pickSort("mine"); }}>
+      <ul className="zone-clocks" aria-label="Local times where your leads are" onDragOver={(event) => { if (dragging) event.preventDefault(); }} onDrop={(event) => { event.preventDefault(); localStorage.setItem("open-dialer-zone-order", JSON.stringify(rows.map(([item]) => item))); pickSort("mine"); pickDescending(false); }}>
         {shown.map(([key, { zone, count }]) => {
           const clock = zoneClock(zone, now);
           if (!clock) return null;
           const note = hoursNote(clock);
           return (
             <li key={key} ref={(card) => { if (card) cards.current.set(key, card); else cards.current.delete(key); }} className={`${note.open ? "is-open" : ""}${zone === current ? " is-current" : ""}${dragging === key ? " is-dragging" : ""}`}
-              draggable onDragStart={(event) => { event.dataTransfer.effectAllowed = "move"; event.dataTransfer.setData("text/plain", key); setDragging(key); setOrder(rows.map(([item]) => item)); setSort("mine"); }}
+              draggable onDragStart={(event) => { event.dataTransfer.effectAllowed = "move"; event.dataTransfer.setData("text/plain", key); setDragging(key); setOrder(rows.map(([item]) => item)); setSort("mine"); setDescending(false); }}
               onDragOver={(event) => {
                 if (!dragging) return;
                 event.preventDefault();
@@ -2553,11 +2572,23 @@ function ZoneClocks({ leads, current, now, region, onPick, disabled }: { leads: 
         {!shown.length && <li className="zone-clocks__empty">{rows.length ? "Every time zone is switched off. Pick some with the settings button." : "No leads with a state yet."}</li>}
       </ul>
       {rows.length > 0 && (
+        <RowMenu label="Sort the clocks" icon={<ArrowUpDown size={18} aria-hidden="true" />}>
+          {() => {
+            const [, , up, down] = zoneSorts.find(([value]) => value === sort)!;
+            const mark = (on: boolean) => on ? <Check size={16} aria-hidden="true" /> : <span className="zone-clocks__box" aria-hidden="true" />;
+            return <>
+              <span className="zone-clocks__menu-label">Sort by</span>
+              {zoneSorts.map(([value, label]) => <button key={value} type="button" role="menuitemradio" aria-checked={sort === value} onClick={() => pickSort(value)}>{mark(sort === value)}{label}</button>)}
+              <span className="zone-clocks__menu-label">Order</span>
+              <button type="button" role="menuitemradio" aria-checked={!descending} onClick={() => pickDescending(false)}>{mark(!descending)}Ascending<small>{up}</small></button>
+              <button type="button" role="menuitemradio" aria-checked={descending} onClick={() => pickDescending(true)}>{mark(descending)}Descending<small>{down}</small></button>
+            </>;
+          }}
+        </RowMenu>
+      )}
+      {rows.length > 0 && (
         <RowMenu label="Choose which time zones to show" icon={<Settings2 size={18} aria-hidden="true" />}>
           {() => <>
-            <span className="zone-clocks__menu-label">Sort</span>
-            {zoneSorts.map(([value, label]) => <button key={value} type="button" role="menuitemradio" aria-checked={sort === value} onClick={() => pickSort(value)}>{sort === value ? <Check size={16} aria-hidden="true" /> : <span className="zone-clocks__box" aria-hidden="true" />}{label}</button>)}
-            <span className="zone-clocks__menu-label">Show</span>
             {rows.map(([key, { zone, count }]) => <button key={key} type="button" role="menuitemcheckbox" aria-checked={!hidden.includes(key)} onClick={() => toggle(key)}>{hidden.includes(key) ? <span className="zone-clocks__box" aria-hidden="true" /> : <Check size={16} aria-hidden="true" />}{labelFor(zone)}<small>{count}</small></button>)}
             {hidden.length > 0 && <p><button type="button" className="text-link" onClick={() => { setHidden([]); localStorage.removeItem("open-dialer-hidden-zones"); }}>Show all</button></p>}
           </>}
