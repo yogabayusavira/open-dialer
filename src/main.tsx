@@ -27,6 +27,7 @@ import {
   LogOut,
   Phone,
   PhoneCall,
+  Pencil,
   Plus,
   Search,
   ShieldCheck,
@@ -7004,7 +7005,7 @@ function SettingsPanel({
   if (page === "costs") return <CostsSettings state={fullState} onOpen={onOpen} onRefresh={onRefresh} onNotice={onNotice} />;
   if (page === "email") return <EmailSettings email={fullState.email} gmail={fullState.gmail} gmailConfigured={Boolean(fullState.gmailConfigured)} onRefresh={onRefresh} onNotice={onNotice} />;
   if (page === "team") return <TeamSettings me={me} workspace={workspace} team={team} emailReady={emailReady} onRefresh={onRefresh} onNotice={onNotice} />;
-  if (page === "companies") return <CompaniesSettings emailReady={emailReady} onNotice={onNotice} />;
+  if (page === "companies") return <CompaniesSettings workspace={workspace} emailReady={emailReady} onNotice={onNotice} />;
   if (page === "admins") return <AdminsSettings me={me} onRefresh={onRefresh} onNotice={onNotice} />;
   if (page === "fields") {
     return (
@@ -7141,9 +7142,32 @@ function useAdminCompanies(onNotice: (message: string) => void) {
   useEffect(() => { void load(); }, []);
   return [companies, load] as const;
 }
-function CompaniesSettings({ emailReady, onNotice }: { emailReady: boolean; onNotice: (message: string) => void }) {
+// The "…" menu at the end of an admin row. Closes on a pick, a click elsewhere, or Escape.
+function RowMenu({ label, children }: { label: string; children: (close: () => void) => ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const away = (event: PointerEvent) => { if (!box.current?.contains(event.target as Node)) setOpen(false); };
+    const escape = (event: globalThis.KeyboardEvent) => { if (event.key === "Escape") setOpen(false); };
+    document.addEventListener("pointerdown", away);
+    document.addEventListener("keydown", escape);
+    return () => { document.removeEventListener("pointerdown", away); document.removeEventListener("keydown", escape); };
+  }, [open]);
+  return (
+    <div className="row-menu" ref={box}>
+      <button type="button" className="icon-button" aria-label={label} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}><MoreHorizontal size={18} aria-hidden="true" /></button>
+      {open && <div className="row-menu__list" role="menu">{children(() => setOpen(false))}</div>}
+    </div>
+  );
+}
+function SetupChip({ on, label }: { on: boolean; label: string }) {
+  return <span className={`status status--${on ? "good" : "quiet"} setup-chip`} aria-label={`${label} ${on ? "set up" : "not set up"}`}>{on ? <Check size={12} aria-hidden="true" /> : <Minus size={12} aria-hidden="true" />}{label}</span>;
+}
+function CompaniesSettings({ workspace, emailReady, onNotice }: { workspace: { id: string; name: string }; emailReady: boolean; onNotice: (message: string) => void }) {
   const [companies, load] = useAdminCompanies(onNotice);
   const [issued, setIssued] = useState<{ who: string; link: string } | null>(null);
+  const [adding, setAdding] = useState(false);
   const [search, setSearch] = useState("");
   const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
   const run = async <T,>(work: () => Promise<T>, done: (result: T) => string) => {
@@ -7151,8 +7175,10 @@ function CompaniesSettings({ emailReady, onNotice }: { emailReady: boolean; onNo
       const result = await work();
       await load();
       onNotice(done(result));
+      return true;
     } catch (error) {
       onNotice(error instanceof Error ? error.message : "That didn't work.");
+      return false;
     }
   };
   const add = (event: FormEvent<HTMLFormElement>) => {
@@ -7163,6 +7189,7 @@ function CompaniesSettings({ emailReady, onNotice }: { emailReady: boolean; onNo
       const result = await api<{ user: Member } & LinkResult>("/api/companies", { method: "POST", body: JSON.stringify(fields) });
       setIssued(result.link ? { who: result.user.name, link: result.link } : null);
       form.reset();
+      setAdding(false);
       return result;
     }, (result) => linkNotice(result, result.user.name, result.user.email || "", "Manager invite"));
   };
@@ -7177,53 +7204,87 @@ function CompaniesSettings({ emailReady, onNotice }: { emailReady: boolean; onNo
     if (typed.trim() !== company.name) return onNotice("The name didn't match, so nothing was deleted.");
     void run(() => api(`/api/admin/companies/${company.id}`, { method: "DELETE", body: JSON.stringify({ name: typed.trim() }) }), () => `${company.name} deleted.`);
   };
-  const shown = (companies || []).filter((company) => !search.trim() || `${company.name} ${company.people.map((person) => `${person.name} ${person.email}`).join(" ")}`.toLowerCase().includes(search.trim().toLowerCase()));
-  const status = (company: AdminCompany) => ([["Twilio", company.twilio], ["Email", company.email || company.gmail], ["AI", company.ai]] as const).map(([label, ok]) => `${label} ${ok ? "on" : "off"}`).join(" · ");
+  const rename = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!renaming) return;
+    void run(() => api(`/api/admin/companies/${renaming.id}`, { method: "PATCH", body: JSON.stringify({ name: renaming.name }) }), () => "Company renamed.").then((ok) => { if (ok) setRenaming(null); });
+  };
+  const query = search.trim().toLowerCase();
+  const shown = (companies || []).filter((company) => !query || `${company.name} ${company.people.map((person) => `${person.name} ${person.email}`).join(" ")}`.toLowerCase().includes(query));
   return (
-    <section className="settings-panel">
+    <section className="settings-panel admin-page">
       <span className="panel-kicker">Admin</span>
-      <h2>Companies</h2>
-      <p>Each company has its own workspace. Its people only see their own company's leads, calls and scripts.</p>
-      {(companies?.length || 0) > 8 && <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search companies or people" aria-label="Search companies" />}
+      <header className="admin-page__head">
+        <div>
+          <h2>Companies{companies ? <span className="admin-page__count">{companies.length}</span> : null}</h2>
+          <p>Each company has its own workspace. Its people only see their own company's leads, calls and scripts.</p>
+        </div>
+        {!adding && <button type="button" className="primary-button" onClick={() => setAdding(true)}><Plus size={16} aria-hidden="true" /> Add company</button>}
+      </header>
+      {adding && (
+        <form className="admin-add" onSubmit={add}>
+          <h3>Add a company</h3>
+          <p className="field-hint">{emailReady ? "The manager gets an email invite to set their password." : `Email isn't set up in ${workspace.name} yet, so you'll get a link to send the manager yourself.`}</p>
+          <div className="settings-form team-add">
+            <label>Company<input name="company" autoComplete="off" required autoFocus /></label>
+            <label>Manager's name<input name="name" autoComplete="off" required /></label>
+            <label>Manager's email<input name="email" type="email" autoComplete="off" required /></label>
+          </div>
+          <div className="admin-add__actions">
+            <button className="primary-button" type="submit"><Mail size={16} aria-hidden="true" /> Invite manager</button>
+            <button className="quiet-button" type="button" onClick={() => setAdding(false)}>Cancel</button>
+          </div>
+        </form>
+      )}
+      {issued && <LinkCallout who={issued.who} link={issued.link} onClose={() => setIssued(null)} />}
+      {(companies?.length || 0) > 8 && <input className="admin-search" type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search companies or people" aria-label="Search companies" />}
       {!companies ? <p className="field-hint">Loading companies…</p> : (
-        <ul className="team-list">
+        <div className="admin-table" role="table" aria-label="Companies">
+          <div className="admin-table__row admin-table__head admin-table__row--companies" role="row">
+            <span role="columnheader">Company</span><span role="columnheader">People</span><span role="columnheader">Set up</span><span role="columnheader"><span className="sr-only">Actions</span></span>
+          </div>
           {shown.map((company) => {
             const managers = company.people.filter((person) => person.role === "owner");
             const waiting = managers.filter((person) => person.pending);
+            const hasAdmins = company.people.some((person) => person.serverRole);
+            const yours = company.id === workspace.id;
             return (
-              <li key={company.id}>
-                {renaming?.id === company.id ? (
-                  <form className="inline-form" onSubmit={(event) => { event.preventDefault(); void run(() => api(`/api/admin/companies/${company.id}`, { method: "PATCH", body: JSON.stringify({ name: renaming.name }) }), () => "Company renamed.").then(() => setRenaming(null)); }}>
-                    <input value={renaming.name} onChange={(event) => setRenaming({ id: company.id, name: event.target.value })} aria-label="Company name" required autoFocus />
-                    <button className="quiet-button" type="submit" disabled={!renaming.name.trim() || renaming.name.trim() === company.name}>Save</button>
-                    <button className="text-link" type="button" onClick={() => setRenaming(null)}>Cancel</button>
-                  </form>
-                ) : (
-                  <span><b>{company.name}</b><small>{managers.length ? `Manager: ${managers.map((person) => `${person.name}${person.pending ? " (invited)" : ""}`).join(", ")}` : "No manager"} · {company.people.length} {company.people.length === 1 ? "person" : "people"}</small><small>{status(company)}</small></span>
-                )}
-                {renaming?.id !== company.id && (
-                  <>
-                    <button type="button" className="text-link" onClick={() => setRenaming({ id: company.id, name: company.name })}>Rename</button>
-                    {waiting.map((person) => <button key={person.id} type="button" className="text-link" onClick={() => resend(person)}>Resend invite{waiting.length > 1 ? ` to ${person.name}` : ""}</button>)}
-                    {company.people.some((person) => person.serverRole)
-                      ? <em title="Remove the admins in this company first">Has admins</em>
-                      : <button type="button" className="text-link danger-link" onClick={() => remove(company)}>Delete</button>}
-                  </>
-                )}
-              </li>
+              <div key={company.id} className="admin-table__row admin-table__row--companies" role="row">
+                <div role="cell" className="admin-table__main">
+                  {renaming?.id === company.id ? (
+                    <form className="admin-rename" onSubmit={rename}>
+                      <input value={renaming.name} onChange={(event) => setRenaming({ id: company.id, name: event.target.value })} aria-label="Company name" required autoFocus onKeyDown={(event) => { if (event.key === "Escape") setRenaming(null); }} />
+                      <button className="quiet-button" type="submit" disabled={!renaming.name.trim() || renaming.name.trim() === company.name}>Save</button>
+                      <button className="text-link" type="button" onClick={() => setRenaming(null)}>Cancel</button>
+                    </form>
+                  ) : (
+                    <>
+                      <b>{company.name}{yours && <span className="status status--quiet">Your company</span>}</b>
+                      <small>{managers.length ? managers.map((person) => person.name).join(", ") : "No manager"}{waiting.length ? ` · ${waiting.length === managers.length ? "invite not accepted yet" : `${waiting.length} invite${waiting.length === 1 ? "" : "s"} waiting`}` : ""}</small>
+                    </>
+                  )}
+                </div>
+                <div role="cell" className="admin-table__num">{company.people.length}</div>
+                <div role="cell" className="admin-table__chips"><SetupChip on={company.twilio} label="Twilio" /><SetupChip on={company.email || company.gmail} label="Email" /><SetupChip on={company.ai} label="AI" /></div>
+                <div role="cell" className="admin-table__end">
+                  <RowMenu label={`Actions for ${company.name}`}>
+                    {(close) => (
+                      <>
+                        <button type="button" role="menuitem" onClick={() => { close(); setRenaming({ id: company.id, name: company.name }); }}><Pencil size={15} aria-hidden="true" /> Rename</button>
+                        {waiting.map((person) => <button key={person.id} type="button" role="menuitem" onClick={() => { close(); resend(person); }}><Send size={15} aria-hidden="true" /> Resend invite{waiting.length > 1 ? ` to ${person.name}` : ""}</button>)}
+                        {hasAdmins
+                          ? <p>{yours ? "Your own company can't be deleted." : "Has admins, so it can't be deleted. Remove their admin role first."}</p>
+                          : <button type="button" role="menuitem" className="is-danger" onClick={() => { close(); remove(company); }}><Trash2 size={15} aria-hidden="true" /> Delete company…</button>}
+                      </>
+                    )}
+                  </RowMenu>
+                </div>
+              </div>
             );
           })}
-        </ul>
+          {!shown.length && <p className="admin-table__empty">No company matches “{search.trim()}”.</p>}
+        </div>
       )}
-      {issued && <LinkCallout who={issued.who} link={issued.link} onClose={() => setIssued(null)} />}
-      <h3>Add a company</h3>
-      {!emailReady && <p className="field-hint">Email isn't set up in your company yet, so you'll get a link to send the manager yourself.</p>}
-      <form className="settings-form team-add" onSubmit={add}>
-        <label>Company<input name="company" autoComplete="off" required /></label>
-        <label>Manager's name<input name="name" autoComplete="off" required /></label>
-        <label>Manager's email<input name="email" type="email" autoComplete="off" required /></label>
-        <button className="primary-button" type="submit"><Mail size={16} aria-hidden="true" /> Invite manager</button>
-      </form>
     </section>
   );
 }
@@ -7231,18 +7292,21 @@ function CompaniesSettings({ emailReady, onNotice }: { emailReady: boolean; onNo
 // Everyone who runs this server. Sudo admins and the Owner change admins; the Owner can hand the server to someone else.
 function AdminsSettings({ me, onRefresh, onNotice }: { me: Member; onRefresh: () => Promise<unknown>; onNotice: (message: string) => void }) {
   const [companies, load] = useAdminCompanies(onNotice);
+  const [adding, setAdding] = useState(false);
   const canChange = (me.serverRole ? serverRanks[me.serverRole] : 0) >= 2;
   const run = async (work: () => Promise<unknown>, done: string) => {
     try {
       await work();
       await Promise.all([load(), onRefresh()]);
       onNotice(done);
+      return true;
     } catch (error) {
       onNotice(error instanceof Error ? error.message : "That didn't work.");
+      return false;
     }
   };
   const people = (companies || []).flatMap((company) => company.people.map((person) => ({ ...person, company: company.name })));
-  const admins = people.filter((person) => person.serverRole).sort((a, b) => serverRanks[b.serverRole!] - serverRanks[a.serverRole!]);
+  const admins = people.filter((person) => person.serverRole).sort((a, b) => serverRanks[b.serverRole!] - serverRanks[a.serverRole!] || a.name.localeCompare(b.name));
   const setRole = (person: { id?: string; email?: string; name?: string }, serverRole: "admin" | "sudo" | null) =>
     run(() => api("/api/admin/people", { method: "PATCH", body: JSON.stringify({ ...(person.id ? { id: person.id } : { email: person.email }), serverRole }) }), serverRole ? `${person.name || person.email} is now ${serverRole === "sudo" ? "a sudo admin" : "an admin"}.` : `${person.name} is no longer an admin.`);
   const transfer = (event: FormEvent<HTMLFormElement>) => {
@@ -7253,46 +7317,75 @@ function AdminsSettings({ me, onRefresh, onNotice }: { me: Member; onRefresh: ()
     void run(() => api("/api/admin/transfer", { method: "POST", body: JSON.stringify({ id }) }), `${next.name} is now the Owner.`);
   };
   return (
-    <section className="settings-panel">
+    <section className="settings-panel admin-page">
       <span className="panel-kicker">Admin</span>
-      <h2>Admins</h2>
-      <p>Admins can open every company, add, rename and delete companies, and change server settings. Sudo admins can also add and remove admins. The Owner can't be changed or removed.</p>
-      {!companies ? <p className="field-hint">Loading admins…</p> : (
-        <ul className="team-list">
-          {admins.map((person) => (
-            <li key={person.id}>
-              <span className="account-summary__avatar"><img src={`https://api.dicebear.com/7.x/notionists/svg?seed=${encodeURIComponent(person.id)}`} alt="" /></span>
-              <span><b>{person.name}{person.id === me.id ? " (you)" : ""}</b><small>{person.email} · {person.company}</small></span>
-              {person.id === me.id || !canChange || person.serverRole === "owner" ? <em>{serverRoleLabels[person.serverRole!]}</em> : (
-                <>
-                  <select value={person.serverRole} aria-label={`${person.name}'s admin role`} onChange={(event) => void setRole(person, event.target.value as "admin" | "sudo")}>
-                    <option value="admin">Admin</option>
-                    <option value="sudo">Sudo admin</option>
-                  </select>
-                  <button type="button" className="text-link danger-link" onClick={() => { if (window.confirm(`Take away ${person.name}'s admin role? They stay in ${person.company} as they are.`)) void setRole(person, null); }}>Remove admin</button>
-                </>
-              )}
-            </li>
-          ))}
-        </ul>
-      )}
-      <h3>Add an admin</h3>
-      {canChange ? (
-        <form className="settings-form team-add" onSubmit={(event) => { event.preventDefault(); const form = event.currentTarget; const fields = new FormData(form); void setRole({ email: String(fields.get("email")) }, fields.get("serverRole") as "admin" | "sudo").then(() => form.reset()); }}>
-          <label>Email<input name="email" type="email" autoComplete="off" placeholder="Someone who already has an account" required /></label>
-          <label>Role<select name="serverRole" defaultValue="admin"><option value="admin">Admin</option><option value="sudo">Sudo admin</option></select></label>
-          <button className="primary-button" type="submit"><ShieldCheck size={16} aria-hidden="true" /> Make admin</button>
+      <header className="admin-page__head">
+        <div>
+          <h2>Admins{companies ? <span className="admin-page__count">{admins.length}</span> : null}</h2>
+          <p>Admins open every company, add, rename and delete companies, and change server settings. Sudo admins also add and remove admins.</p>
+        </div>
+        {canChange && !adding && <button type="button" className="primary-button" onClick={() => setAdding(true)}><ShieldCheck size={16} aria-hidden="true" /> Add admin</button>}
+      </header>
+      {adding && (
+        <form className="admin-add" onSubmit={(event) => { event.preventDefault(); const form = event.currentTarget; const fields = new FormData(form); void setRole({ email: String(fields.get("email")) }, fields.get("serverRole") as "admin" | "sudo").then((ok) => { if (ok) { form.reset(); setAdding(false); } }); }}>
+          <h3>Add an admin</h3>
+          <p className="field-hint">They need an Open Dialer account already, in any company. They keep their place and role there.</p>
+          <div className="settings-form team-add">
+            <label>Email<input name="email" type="email" autoComplete="off" required autoFocus /></label>
+            <label>Role<select name="serverRole" defaultValue="admin"><option value="admin">Admin</option><option value="sudo">Sudo admin</option></select></label>
+          </div>
+          <div className="admin-add__actions">
+            <button className="primary-button" type="submit">Make admin</button>
+            <button className="quiet-button" type="button" onClick={() => setAdding(false)}>Cancel</button>
+          </div>
         </form>
-      ) : <p className="field-hint">Only a sudo admin or the Owner can add or remove admins.</p>}
+      )}
+      {!canChange && <p className="field-hint">Only a sudo admin or the Owner can add or remove admins.</p>}
+      {!companies ? <p className="field-hint">Loading admins…</p> : (
+        <div className="admin-table" role="table" aria-label="Admins">
+          <div className="admin-table__row admin-table__head admin-table__row--admins" role="row">
+            <span role="columnheader">Person</span><span role="columnheader">Company</span><span role="columnheader">Role</span><span role="columnheader"><span className="sr-only">Actions</span></span>
+          </div>
+          {admins.map((person) => {
+            const locked = person.id === me.id || !canChange || person.serverRole === "owner";
+            return (
+              <div key={person.id} className="admin-table__row admin-table__row--admins" role="row">
+                <div role="cell" className="admin-table__person">
+                  <span className="account-summary__avatar"><img src={`https://api.dicebear.com/7.x/notionists/svg?seed=${encodeURIComponent(person.id)}`} alt="" /></span>
+                  <span className="admin-table__main"><b>{person.name}{person.id === me.id && <span className="status status--quiet">You</span>}</b><small>{person.email}{person.pending ? " · invite not accepted yet" : ""}</small></span>
+                </div>
+                <div role="cell" className="admin-table__muted">{person.company}</div>
+                <div role="cell">
+                  {locked ? <span className={`status status--${person.serverRole === "owner" ? "good" : "quiet"}`}>{serverRoleLabels[person.serverRole!]}</span> : (
+                    <select value={person.serverRole} aria-label={`${person.name}'s admin role`} onChange={(event) => void setRole(person, event.target.value as "admin" | "sudo")}>
+                      <option value="admin">Admin</option>
+                      <option value="sudo">Sudo admin</option>
+                    </select>
+                  )}
+                </div>
+                <div role="cell" className="admin-table__end">
+                  {!locked && (
+                    <RowMenu label={`Actions for ${person.name}`}>
+                      {(close) => <button type="button" role="menuitem" className="is-danger" onClick={() => { close(); if (window.confirm(`Take away ${person.name}'s admin role? They stay in ${person.company} as they are.`)) void setRole(person, null); }}><Trash2 size={15} aria-hidden="true" /> Remove admin role</button>}
+                    </RowMenu>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
       {me.serverRole === "owner" && (
-        <>
-          <h3>Hand over ownership</h3>
-          <p>The new Owner must have signed in at least once. You become a sudo admin.</p>
-          <form className="settings-form team-add" onSubmit={transfer}>
-            <label>New Owner<select name="id" defaultValue="" required><option value="" disabled>Pick a person</option>{people.filter((person) => person.id !== me.id && !person.pending).map((person) => <option key={person.id} value={person.id}>{person.name} ({person.email}, {person.company})</option>)}</select></label>
+        <form className="admin-handover" onSubmit={transfer}>
+          <div>
+            <h3>Hand over ownership</h3>
+            <p>The new Owner must have signed in at least once. You become a sudo admin, and only they can hand it back.</p>
+          </div>
+          <div className="admin-handover__row">
+            <select name="id" defaultValue="" required aria-label="New Owner"><option value="" disabled>Pick a person</option>{people.filter((person) => person.id !== me.id && !person.pending).map((person) => <option key={person.id} value={person.id}>{person.name} · {person.company}</option>)}</select>
             <button className="quiet-button" type="submit">Make Owner</button>
-          </form>
-        </>
+          </div>
+        </form>
       )}
     </section>
   );

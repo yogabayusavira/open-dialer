@@ -37,6 +37,8 @@ writeFileSync(accountsFile, JSON.stringify({
 // Acme has a lead, a voicemail recording and a script PDF stored on their own.
 const acmeState = join(dir, "data", "ws_acme.json");
 writeFileSync(acmeState, JSON.stringify({ leads: [{ id: "lead_1", name: "Lead", phone: "+15555550100", campaigns: ["Spring"] }], activity: [], voicemails: [{ id: "vm_1", name: "Hello" }], campaignSettings: { Spring: {} } }));
+// Held has Twilio connected and an AI key, so its status reads on.
+writeFileSync(join(dir, "data", "ws_held.json"), JSON.stringify({ leads: [], activity: [], connection: { accountSid: "ACtest", selectedNumber: "+15555550100" }, ai: { key: "test" } }));
 writeFileSync(blobFile("ws_acme:voicemail-file:vm_1"), JSON.stringify({ type: "audio/mpeg", data: "" }));
 writeFileSync(blobFile("ws_acme:script-pdf:Spring"), JSON.stringify({ name: "s.pdf", data: "" }));
 
@@ -66,6 +68,8 @@ try {
   assert.deepEqual(list.map((item) => item.name), ["Northline", "Acme", "Held"]);
   assert.equal(list.find((item) => item.id === "ws_acme").people.length, 2);
   assert.equal(list.find((item) => item.id === "ws_acme").twilio, false);
+  assert.equal(list.find((item) => item.id === "ws_held").twilio, true, "status is read from each company's own record");
+  assert.equal(list.find((item) => item.id === "ws_held").ai, true);
 
   // Add and rename.
   const added = await api("al", "/api/companies", "POST", { company: "Lopez Plumbing", name: "Lu", email: "lu@example.test" });

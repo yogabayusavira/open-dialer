@@ -1860,7 +1860,7 @@ async function route(req, res, url) {
       const accounts = await readAccounts();
       const companies = [];
       for (const ws of accounts.workspaces) {
-        const state = await requestContext.run({ ws }, readState);
+        const state = await requestContext.run({ ws: ws.id }, readState);
         companies.push({
           id: ws.id, name: ws.name, createdAt: ws.createdAt || null,
           people: accounts.users.filter((item) => item.workspace === ws.id).map((item) => publicUser(item)),
