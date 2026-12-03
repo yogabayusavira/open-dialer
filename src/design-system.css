@@ -642,7 +642,9 @@ html[data-theme="light"] .lead-bucket.is-active .lead-bucket__quota em { color: 
 .state-map .has-leads[role="button"]:hover rect, .state-map .has-leads[role="button"]:focus-visible rect, .state-map .is-filtered rect { stroke: var(--color-accent-text); stroke-width: 2; }
 .state-map [role="button"]:focus-visible { outline: none; }
 .state-map text { fill: var(--color-text); font-size: 8px; font-weight: 700; pointer-events: none; }
-.daylight { display: grid; gap: var(--space-1); }
+.daylight { position: relative; display: grid; gap: var(--space-1); }
+.daylight::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 8px); left: 50%; z-index: 20; width: max-content; max-width: 260px; padding: var(--space-2) var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-control, 8px); background: var(--color-surface-raised); box-shadow: 0 6px 20px rgb(0 0 0 / 18%); color: var(--color-text); font-size: var(--font-size-meta); line-height: 1.45; text-align: left; pointer-events: none; opacity: 0; transform: translate(-50%, 4px); transition: opacity 0.15s, transform 0.15s; }
+.daylight:hover::after { opacity: 1; transform: translate(-50%, 0); transition-delay: 0.2s; }
 .daylight__bar { position: relative; height: 12px; border: 1px solid var(--color-border); border-radius: var(--radius-pill); background: var(--color-surface-raised); }
 .daylight__window { position: absolute; top: 0; bottom: 0; background: var(--color-accent-subtle); border-inline: 1px solid var(--color-accent-border); }
 .daylight__sun { position: absolute; top: 50%; width: 16px; height: 16px; border: 2px solid var(--color-surface); border-radius: var(--radius-pill); background: var(--color-accent); transform: translate(-50%, -50%); }
@@ -1106,16 +1108,16 @@ html[data-theme="light"] { --fu-1: #2b6cb0; --fu-2: #b7791f; --fu-3: #c2410c; --
    button stays put on the right and picks which zones show (kept on this device). The clock takes every colour from
    the theme, so it reads as part of whichever look is on. */
 .zone-clocks-row { display: flex; align-items: flex-start; gap: var(--space-2); min-width: 0; }
-.zone-clocks { display: flex; flex: 1; gap: var(--space-2); min-width: 0; margin: 0; padding: 0 0 var(--space-1); overflow-x: auto; overscroll-behavior-x: contain; scroll-snap-type: x proximity; scrollbar-width: thin; list-style: none; color: var(--color-text-muted); font-size: var(--font-size-meta); }
-.zone-clocks li { flex: none; scroll-snap-align: start; border-radius: var(--radius-surface); transition: opacity 0.15s, box-shadow 0.15s; }
+.zone-clocks { position: relative; display: flex; flex: 1; gap: var(--space-2); min-width: 0; margin: 0; padding: 0 0 var(--space-1); overflow-x: auto; overscroll-behavior-x: contain; scroll-snap-type: x proximity; scrollbar-width: thin; list-style: none; color: var(--color-text-muted); font-size: var(--font-size-meta); }
+.zone-clocks li { flex: none; scroll-snap-align: start; border-radius: var(--radius-surface); transition: opacity 0.15s; }
 .zone-clocks li.is-dragging { opacity: 0.4; }
-.zone-clocks li.is-drop-target { box-shadow: -3px 0 0 var(--color-accent-text); }
-.zone-clocks li.is-drop-target.is-drop-after { box-shadow: 3px 0 0 var(--color-accent-text); }
 .zone-clocks button { display: grid; grid-template-rows: auto 1fr auto; justify-items: center; gap: var(--space-1); width: 136px; aspect-ratio: 1; padding: var(--space-2) var(--space-3) var(--space-2); border: 1px solid var(--color-border); border-radius: var(--radius-surface); background: var(--color-surface); color: var(--color-text-muted); font: inherit; cursor: pointer; transition: border-color 0.15s, background-color 0.15s; }
 .zone-clocks button:hover, .zone-clocks button[aria-pressed="true"] { border-color: var(--color-accent-text); background: var(--color-accent-subtle); }
 .zone-clocks button:disabled { cursor: not-allowed; opacity: .65; }
 .zone-clocks button:focus-visible { outline: 2px solid var(--color-accent-text); outline-offset: 2px; }
-.zone-clocks__top { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-2); width: 100%; min-width: 0; }
+.zone-clocks__top { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); width: 100%; min-width: 0; }
+.zone-clocks__label { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.zone-clocks__period { flex: none; padding: 1px 4px; border-radius: 4px; background: var(--color-accent-subtle); color: var(--color-accent-text); font-size: 10px; font-weight: 700; line-height: 1.4; letter-spacing: 0.02em; font-variant-numeric: tabular-nums; }
 .zone-clocks__name { overflow: hidden; color: var(--color-text); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .zone-clocks__count { flex: none; color: var(--color-text-muted); font-variant-numeric: tabular-nums; }
 .zone-clocks__meta { white-space: nowrap; }
@@ -1124,6 +1126,8 @@ html[data-theme="light"] { --fu-1: #2b6cb0; --fu-2: #b7791f; --fu-3: #c2410c; --
 .zone-clocks-row > .row-menu { flex: none; }
 .zone-clocks-row .row-menu__list { max-height: 320px; overflow-y: auto; }
 .zone-clocks-row .row-menu__list button small { margin-left: auto; color: var(--color-text-muted); font-size: var(--font-size-meta); font-variant-numeric: tabular-nums; }
+.zone-clocks__menu-label { display: block; padding: var(--space-2) var(--space-3) var(--space-1); color: var(--color-text-muted); font-size: var(--font-size-meta); font-weight: 600; }
+.zone-clocks__menu-label ~ .zone-clocks__menu-label { margin-top: var(--space-1); border-top: 1px solid var(--color-border); }
 .zone-clocks__box { flex: none; width: 16px; height: 16px; }
 
 .clock-face { display: block; width: 76px; height: 76px; overflow: visible; }

@@ -1,4 +1,4 @@
-import { createContext, CSSProperties, FormEvent, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, Fragment, ReactNode, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, CSSProperties, FormEvent, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, Fragment, ReactNode, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Background, Controls, Handle, Position, ReactFlow, useEdgesState, useNodesState } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { createRoot } from "react-dom/client";
@@ -2359,7 +2359,7 @@ function StateTileMap({ leads, current, zone, region, onPick, disabled, now }: {
 function DaylightStrip({ hour, minute }: { hour: number | null; minute: number }) {
   const at = (h: number) => `${(h / 24) * 100}%`;
   return (
-    <div className="daylight" aria-hidden="true">
+    <div className="daylight" aria-hidden="true" data-tip="8 AM to 9 PM is the federal telemarketing window in the lead's local time, not when their business opens or closes.">
       <div className="daylight__bar">
         <span className="daylight__window" style={{ left: at(8), width: at(13) }} />
         {hour !== null && <span className={`daylight__sun${hour >= 8 && hour < 21 ? "" : " is-night"}`} style={{ left: at(hour + minute / 60) }} />}
@@ -2451,6 +2451,8 @@ function ClockFace({ zone }: { zone: string }) {
     </svg>
   );
 }
+type ZoneSort = "mine" | "open" | "east" | "leads";
+const zoneSorts: [ZoneSort, string][] = [["mine", "My order (drag to arrange)"], ["open", "Open now first"], ["east", "Time zone, east to west"], ["leads", "Most leads"]];
 function ZoneClocks({ leads, current, now, region, onPick, disabled }: { leads: Lead[]; current: string | null; now: Date; region: CallingRegion | null; onPick: (zone: string) => void; disabled: boolean }) {
   const zones = new Map<string, { zone: string; count: number }>();
   for (const lead of leads) {
@@ -2463,15 +2465,37 @@ function ZoneClocks({ leads, current, now, region, onPick, disabled }: { leads: 
   // Order picked by dragging, kept on this device; zones never placed go after, busiest first.
   const [order, setOrder] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem("open-dialer-zone-order") || "[]"); } catch { return []; } });
   const place = (key: string) => { const index = order.indexOf(key); return index < 0 ? Infinity : index; };
-  const rows = [...zones].sort((left, right) => place(left[0]) - place(right[0]) || right[1].count - left[1].count);
+  const [sort, setSort] = useState<ZoneSort>(() => { const saved = localStorage.getItem("open-dialer-zone-sort"); return zoneSorts.some(([value]) => value === saved) ? saved as ZoneSort : "mine"; });
+  // Other sorts keep your order as the tie-breaker.
+  const rank = (zone: string, count: number) => {
+    const clock = zoneClock(zone, now);
+    if (!clock || sort === "mine") return 0;
+    if (sort === "leads") return -count;
+    const minutes = clock.hour * 60 + clock.minute;
+    if (sort === "open") return hoursNote(clock).open ? 0 : (8 * 60 - minutes + 24 * 60) % (24 * 60); // open first, then soonest to open
+    let offset = minutes - (now.getUTCHours() * 60 + now.getUTCMinutes()); // minutes ahead of UTC
+    if (offset > 14 * 60) offset -= 24 * 60;
+    if (offset <= -12 * 60) offset += 24 * 60;
+    return -offset; // east to west
+  };
+  const rows = [...zones].sort((left, right) => place(left[0]) - place(right[0]) || right[1].count - left[1].count).sort((left, right) => rank(left[1].zone, left[1].count) - rank(right[1].zone, right[1].count));
+  const pickSort = (value: ZoneSort) => { setSort(value); localStorage.setItem("open-dialer-zone-sort", value); };
   const [dragging, setDragging] = useState<string | null>(null);
-  const [target, setTarget] = useState<{ key: string; after: boolean } | null>(null);
-  const move = (key: string, to: string, after: boolean) => {
+  const settle = useRef(0);
+  // Moves a zone to where another one is; while dragging the row rearranges live and is only saved on drop.
+  const move = (key: string, to: string, after: boolean, save = true) => {
     if (key === to) return;
     const keys = rows.map(([item]) => item).filter((item) => item !== key);
     keys.splice(keys.indexOf(to) + (after ? 1 : 0), 0, key);
     setOrder(keys);
-    localStorage.setItem("open-dialer-zone-order", JSON.stringify(keys));
+    if (save) { localStorage.setItem("open-dialer-zone-order", JSON.stringify(keys)); pickSort("mine"); }
+  };
+  // Dragging always arranges your own order, starting from what's on screen; letting go outside the row undoes it.
+  const undoDrag = () => {
+    setDragging(null);
+    try { setOrder(JSON.parse(localStorage.getItem("open-dialer-zone-order") || "[]")); } catch { setOrder([]); }
+    const saved = localStorage.getItem("open-dialer-zone-sort");
+    setSort(zoneSorts.some(([value]) => value === saved) ? saved as ZoneSort : "mine");
   };
   // Zones switched off with the settings button, kept on this device. Stored as hidden so a new zone shows up by itself.
   const [hidden, setHidden] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem("open-dialer-hidden-zones") || "[]"); } catch { return []; } });
@@ -2485,22 +2509,41 @@ function ZoneClocks({ leads, current, now, region, onPick, disabled }: { leads: 
     return rows.filter(([, row]) => zoneName(row.zone) === name).length > 1 ? `${name} · ${zone.split("/").pop()!.replace(/_/g, " ")}` : name;
   };
   const shown = rows.filter(([key]) => !hidden.includes(key));
+  // Cards slide to their new places instead of jumping (FLIP: compare each card's spot before and after a reorder).
+  const cards = useRef(new Map<string, HTMLLIElement>());
+  const spots = useRef(new Map<string, number>());
+  const sequence = shown.map(([key]) => key).join("|");
+  useLayoutEffect(() => {
+    const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    for (const [key, card] of cards.current) {
+      const was = spots.current.get(key);
+      spots.current.set(key, card.offsetLeft);
+      if (!still && was !== undefined && was !== card.offsetLeft) card.animate([{ transform: `translateX(${was - card.offsetLeft}px)` }, { transform: "none" }], { duration: 200, easing: "ease-out" });
+    }
+  }, [sequence]);
   return (
     <div className="zone-clocks-row">
-      <ul className="zone-clocks" aria-label="Local times where your leads are">
+      <ul className="zone-clocks" aria-label="Local times where your leads are" onDragOver={(event) => { if (dragging) event.preventDefault(); }} onDrop={(event) => { event.preventDefault(); localStorage.setItem("open-dialer-zone-order", JSON.stringify(rows.map(([item]) => item))); pickSort("mine"); }}>
         {shown.map(([key, { zone, count }]) => {
           const clock = zoneClock(zone, now);
           if (!clock) return null;
           const note = hoursNote(clock);
           return (
-            <li key={key} className={`${note.open ? "is-open" : ""}${zone === current ? " is-current" : ""}${dragging === key ? " is-dragging" : ""}${target?.key === key && dragging !== key ? ` is-drop-target${target.after ? " is-drop-after" : ""}` : ""}`}
-              draggable onDragStart={(event) => { event.dataTransfer.effectAllowed = "move"; event.dataTransfer.setData("text/plain", key); setDragging(key); }}
-              onDragOver={(event) => { if (!dragging) return; event.preventDefault(); const box = event.currentTarget.getBoundingClientRect(); const after = event.clientX > box.left + box.width / 2; if (target?.key !== key || target.after !== after) setTarget({ key, after }); }}
-              onDrop={(event) => { event.preventDefault(); if (dragging && target) move(dragging, target.key, target.after); setDragging(null); setTarget(null); }}
-              onDragEnd={() => { setDragging(null); setTarget(null); }}>
+            <li key={key} ref={(card) => { if (card) cards.current.set(key, card); else cards.current.delete(key); }} className={`${note.open ? "is-open" : ""}${zone === current ? " is-current" : ""}${dragging === key ? " is-dragging" : ""}`}
+              draggable onDragStart={(event) => { event.dataTransfer.effectAllowed = "move"; event.dataTransfer.setData("text/plain", key); setDragging(key); setOrder(rows.map(([item]) => item)); setSort("mine"); }}
+              onDragOver={(event) => {
+                if (!dragging) return;
+                event.preventDefault();
+                // Wait for the last slide to finish, or a card sliding under the pointer would swap straight back.
+                if (key === dragging || performance.now() < settle.current) return;
+                const keys = shown.map(([item]) => item);
+                move(dragging, key, keys.indexOf(dragging) < keys.indexOf(key), false);
+                settle.current = performance.now() + 220;
+              }}
+              onDragEnd={undoDrag}>
               <button type="button" disabled={disabled} title="Drag to move, or Alt + arrow keys"
                 onKeyDown={(event) => { if (!event.altKey || (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) return; event.preventDefault(); const button = event.currentTarget; const index = shown.findIndex(([item]) => item === key); const next = shown[index + (event.key === "ArrowLeft" ? -1 : 1)]; if (next) { move(key, next[0], event.key === "ArrowRight"); requestAnimationFrame(() => button.focus()); } }} aria-pressed={region?.kind === "zone" && region.value === zone} aria-label={`${labelFor(zone)}, ${clock.label}, ${count} lead${count === 1 ? "" : "s"}, ${note.text}`} onClick={() => onPick(zone)}>
-                <span className="zone-clocks__top" aria-hidden="true"><span className="zone-clocks__name">{labelFor(zone)}</span><span className="zone-clocks__count">{count}</span></span>
+                <span className="zone-clocks__top" aria-hidden="true"><span className="zone-clocks__label"><span className="zone-clocks__period">{clock.hour < 12 ? "AM" : "PM"}</span><span className="zone-clocks__name">{labelFor(zone)}</span></span><span className="zone-clocks__count">{count}</span></span>
                 <ClockFace zone={zone} />
                 <span className="zone-clocks__meta" aria-hidden="true">{note.text}</span>
               </button>
@@ -2512,6 +2555,9 @@ function ZoneClocks({ leads, current, now, region, onPick, disabled }: { leads: 
       {rows.length > 0 && (
         <RowMenu label="Choose which time zones to show" icon={<Settings2 size={18} aria-hidden="true" />}>
           {() => <>
+            <span className="zone-clocks__menu-label">Sort</span>
+            {zoneSorts.map(([value, label]) => <button key={value} type="button" role="menuitemradio" aria-checked={sort === value} onClick={() => pickSort(value)}>{sort === value ? <Check size={16} aria-hidden="true" /> : <span className="zone-clocks__box" aria-hidden="true" />}{label}</button>)}
+            <span className="zone-clocks__menu-label">Show</span>
             {rows.map(([key, { zone, count }]) => <button key={key} type="button" role="menuitemcheckbox" aria-checked={!hidden.includes(key)} onClick={() => toggle(key)}>{hidden.includes(key) ? <span className="zone-clocks__box" aria-hidden="true" /> : <Check size={16} aria-hidden="true" />}{labelFor(zone)}<small>{count}</small></button>)}
             {hidden.length > 0 && <p><button type="button" className="text-link" onClick={() => { setHidden([]); localStorage.removeItem("open-dialer-hidden-zones"); }}>Show all</button></p>}
           </>}
