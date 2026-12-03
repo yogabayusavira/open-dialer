@@ -333,6 +333,8 @@ async function readAccounts() {
   const stored = await readBlob("accounts");
   const accounts = { users: Array.isArray(stored?.users) ? stored.users : [], workspaces: Array.isArray(stored?.workspaces) ? stored.workspaces : [] };
   giveServerRoles(accounts.users);
+  // Companies made before the setup wizard existed never see it; new ones are saved with setupSeen: false.
+  for (const ws of accounts.workspaces) if (ws.setupSeen === undefined) ws.setupSeen = true;
   return accounts;
 }
 // Server roles (who runs this install): owner > sudo > admin. Accounts made before they existed only had `admin: true`
@@ -1808,7 +1810,7 @@ async function route(req, res, url) {
       if (!validPassword(body.password)) return json(res, 400, { error: "Use a password of at least 10 characters." });
       const user = await updateAccounts((accounts) => {
         if (accounts.users.length) return false;
-        if (!accounts.workspaces.some((item) => item.id === legacyWorkspace)) accounts.workspaces.push({ id: legacyWorkspace, name: company, createdAt: new Date().toISOString() });
+        if (!accounts.workspaces.some((item) => item.id === legacyWorkspace)) accounts.workspaces.push({ id: legacyWorkspace, name: company, createdAt: new Date().toISOString(), setupSeen: false });
         const owner = { id: `user_${randomBytes(8).toString("hex")}`, email, name, role: "owner", serverRole: "owner", admin: true, workspace: legacyWorkspace, passwordHash: hashPassword(body.password), sessionVersion: 0, createdAt: new Date().toISOString() };
         accounts.users.push(owner);
         return owner;
@@ -1895,7 +1897,7 @@ async function route(req, res, url) {
       const created = await updateAccounts((accounts) => {
         if (accounts.users.some((item) => item.email === email)) return false;
         const ws = `ws_${randomBytes(8).toString("hex")}`;
-        accounts.workspaces.push({ id: ws, name: company, createdAt: new Date().toISOString() });
+        accounts.workspaces.push({ id: ws, name: company, createdAt: new Date().toISOString(), setupSeen: false });
         const user = { id: `user_${randomBytes(8).toString("hex")}`, email, name, role: "owner", workspace: ws, sessionVersion: 0, createdAt: new Date().toISOString() };
         const token = giveLink(user, "invite");
         accounts.users.push(user);
@@ -2076,7 +2078,13 @@ async function route(req, res, url) {
       return json(res, 200, publicUser(updated));
     }
     if (url.pathname === "/api/workspace" && req.method === "PATCH") {
-      const name = cleanText((await getBody(req)).name, 160);
+      const body = await getBody(req);
+      // setupSeen: the setup wizard was finished or closed (true), or asked for again (false).
+      if (typeof body.setupSeen === "boolean" && body.name === undefined) {
+        await updateAccounts((accounts) => { accounts.workspaces.find((item) => item.id === currentWorkspace()).setupSeen = body.setupSeen; });
+        return json(res, 200, { setupSeen: body.setupSeen });
+      }
+      const name = cleanText(body.name, 160);
       if (!name) return json(res, 400, { error: "Enter your company's name." });
       await updateAccounts((accounts) => { accounts.workspaces.find((item) => item.id === currentWorkspace()).name = name; });
       return json(res, 200, { name });
@@ -2154,7 +2162,7 @@ async function route(req, res, url) {
         ...safeState(visibleState(state)),
         callbackReachable: !/\/\/(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/.test(publicOrigin(req)),
         me: { ...publicUser(me), home: me.workspace, ...(isActing() ? { role: "owner" } : {}) },
-        workspace: { id: currentWorkspace(), name: accounts.workspaces.find((item) => item.id === currentWorkspace())?.name || "Workspace" },
+        workspace: { id: currentWorkspace(), name: accounts.workspaces.find((item) => item.id === currentWorkspace())?.name || "Workspace", setupSeen: accounts.workspaces.find((item) => item.id === currentWorkspace())?.setupSeen !== false },
         team: accounts.users.filter((item) => item.workspace === currentWorkspace()).map((item) => publicUser(item, isOwner())),
         acting: isActing() ? { id: currentWorkspace(), home: accounts.workspaces.find((item) => item.id === me.workspace)?.name || "your company" } : null,
         emailReady: emailReady(state),

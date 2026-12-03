@@ -191,7 +191,7 @@ Every other variable keeps working as a fallback; `.env.example` comments say "o
    other company's leads only while open; caller/manager can't use the cookie; cookie dies when role removed.
 4. **Server page** (built 2026-12-03, together with real paths: the app moved from #screen to /screen and /settings/<tab>/<page>; old # links are rewritten, invite links stay #welcome/<token> so the token never reaches the server): Gmail app + public address in the app, env fallback, redirect display, routing refresh. Tests:
    saved client used over env; secret never returned to the client; bad URL refused.
-5. **Setup wizard**: `setupSeen`, wizard screens reusing existing forms, Run setup again. Check in a demo install
+5. **Setup wizard** (built 2026-12-03 as a one-question-at-a-time flow; it first asks "this computer or a server?" and only a server install gets the public-address question; done steps are skipped, every step has "Do this later"): `setupSeen`, wizard screens reusing existing forms, Run setup again. Check in a demo install
    (fresh) and in a migrated copy of an existing install (wizard must not appear).
 6. **Docs**: README (roles, Admin settings, what `.env` still needs), CHANGELOG, `.env.example` comments, in-app copy.
 

@@ -198,7 +198,7 @@ type State = {
   ai?: { provider?: string; model?: string; hint?: string; ready: boolean };
   voicemails?: Recording[];
   me: Member;
-  workspace: { id: string; name: string };
+  workspace: { id: string; name: string; setupSeen?: boolean };
   team: Member[];
   emailReady?: boolean;
   // Set while a server admin works inside a company they opened from Admin settings.
@@ -1008,6 +1008,8 @@ function App() {
   // Settings opens on this page when set (the Dashboard's Setup button opens Setup); the key remounts it there.
   const [settingsPage, setSettingsPage] = useState<{ page: SettingsPage; key: number } | null>(null);
   const openSetup = () => { setSettingsPage({ page: "setup", key: Date.now() }); setScreen("settings"); };
+  // "auto": shown if this company hasn't seen the setup wizard; "open": opened again from Settings → Setup.
+  const [wizard, setWizard] = useState<"auto" | "open" | "closed">("auto");
   const [tourAt, setTourAt] = useState<number | null>(null);
   const [needsLogin, setNeedsLogin] = useState(false);
   const [welcomeToken, setWelcomeToken] = useState(welcomeFromHash);
@@ -1468,8 +1470,40 @@ function App() {
     if (first) setSelectedId(first.id);
     setScreen("queue");
   };
+  const settingsProps = {
+    onTour: setTourAt,
+    localSetup,
+    onLocalSetup: changeLocalSetup,
+    appearance,
+    onTheme: setAppearance,
+    onOpenLead: (id: string) => { setSelectedId(id); setScreen("queue"); },
+    fullState: state,
+    me: state.me,
+    workspace: state.workspace,
+    team: state.team,
+    emailReady: Boolean(state.emailReady),
+    onSignOut: signOut,
+    connection: state.connection,
+    bookingUrl: state.settings?.bookingUrl || "",
+    ai: state.ai,
+    campaignSettings: state.campaignSettings || {},
+    leads: state.leads,
+    fields: state.settings?.fields,
+    onRefresh: refresh,
+    onNotice: setNotice,
+    incomingActive: Boolean(incoming || activeCall),
+    onOpenCalls: () => { setCallsView("incoming"); setScreen("calls"); },
+    onRunSetup: () => setWizard("open"),
+  };
+  // A new company's manager (or an admin who opened it) gets the setup wizard once.
+  const showWizard = wizard === "open" || (wizard === "auto" && state.workspace.setupSeen === false && state.me.role === "owner");
+  const closeWizard = () => {
+    setWizard("closed");
+    if (state.workspace.setupSeen === false) void api("/api/workspace", { method: "PATCH", body: JSON.stringify({ setupSeen: true }) }).then(refresh, () => undefined);
+  };
   return (
     <main className="app-shell">
+      {showWizard && <SetupWizard state={state} local={localSetup} onLocal={changeLocalSetup} onRefresh={refresh} onClose={closeWizard} />}
       <aside className="sidebar">
         <Brand />
         <div className="workspace-label">Workspace</div>
@@ -1760,32 +1794,7 @@ function App() {
           />
         )}
         {screen === "settings" && (
-          <Settings
-            key={settingsPage?.key}
-            initialPage={settingsPage?.page}
-            onTour={setTourAt}
-            localSetup={localSetup}
-            onLocalSetup={changeLocalSetup}
-            appearance={appearance}
-            onTheme={setAppearance}
-            onOpenLead={(id) => { setSelectedId(id); setScreen("queue"); }}
-            fullState={state}
-            me={state.me}
-            workspace={state.workspace}
-            team={state.team}
-            emailReady={Boolean(state.emailReady)}
-            onSignOut={signOut}
-            connection={state.connection}
-            bookingUrl={state.settings?.bookingUrl || ""}
-            ai={state.ai}
-            campaignSettings={state.campaignSettings || {}}
-            leads={state.leads}
-            fields={state.settings?.fields}
-            onRefresh={refresh}
-            onNotice={setNotice}
-            incomingActive={Boolean(incoming || activeCall)}
-            onOpenCalls={() => { setCallsView("incoming"); setScreen("calls"); }}
-          />
+          <Settings key={settingsPage?.key} initialPage={settingsPage?.page} {...settingsProps} />
         )}
         </div>
       </section>
@@ -5961,7 +5970,7 @@ function Roadmap() {
 }
 
 // The checklist (Settings → Setup): what's done, plus the guided tour, from the start or from any step.
-function SetupChecklist({ state, onTour, local, onLocal }: { state: State; onTour: (step: number) => void; local: boolean; onLocal: (local: boolean) => void }) {
+function SetupChecklist({ state, onTour, local, onLocal, onRunSetup }: { state: State; onTour: (step: number) => void; local: boolean; onLocal: (local: boolean) => void; onRunSetup?: () => void }) {
   const steps = setupSteps(state, local);
   const required = steps.filter((step) => !step.optional);
   const done = required.filter((step) => step.done).length;
@@ -5973,6 +5982,7 @@ function SetupChecklist({ state, onTour, local, onLocal }: { state: State; onTou
           <h2>Setup</h2>
           <p>{done === required.length ? "Everything you need is set up. Take the tour any time for a refresher." : "Each step ticks itself off once it's finished."}</p>
           <button type="button" className="primary-button setup-guide__tour" onClick={() => onTour(Math.max(0, steps.findIndex((step) => !step.done)))}><Play size={16} aria-hidden="true" /> {done === required.length ? "Take the tour" : "Continue with the tour"}</button>
+          {onRunSetup && <button type="button" className="quiet-button setup-guide__again" onClick={onRunSetup}>Run setup again</button>}
         </div>
         <div className="setup-ring" style={{ "--pct": `${Math.round((done / required.length) * 100)}%` } as CSSProperties} role="img" aria-label={`${done} of ${required.length} required steps done`}>
           <b>{done}/{required.length}</b><small>required</small>
@@ -6173,6 +6183,165 @@ function AudioSettings() {
   </section>;
 }
 
+// First-time setup for a new company, one question at a time. Each answer saves through the same requests as
+// Settings, anything already set up is skipped, and every question can wait. Closing or finishing marks the company
+// as having seen it; Settings → Setup → Run setup again brings it back.
+type WizardStep = "welcome" | "where" | "address" | "twilio" | "sid" | "token" | "number" | "email" | "resendKey" | "resendFrom" | "gmail" | "googleApp" | "googleId" | "googleSecret" | "ai" | "aiKey" | "done";
+const wizardStepKey = "open-dialer-setup-step";
+function SetupWizard({ state, local, onLocal, onRefresh, onClose }: { state: State; local: boolean; onLocal: (local: boolean) => void; onRefresh: () => Promise<unknown>; onClose: () => void }) {
+  const me = state.me;
+  // Connecting Gmail leaves for Google and comes back; pick up where it left off.
+  const [step, setStep] = useState<WizardStep>(() => { try { return (sessionStorage.getItem(wizardStepKey) as WizardStep) || "welcome"; } catch { return "welcome"; } });
+  const [history, setHistory] = useState<WizardStep[]>([]);
+  const [value, setValue] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  // Answers kept between questions until they're saved together.
+  const draft = useRef<{ sid?: string; token?: string; resendKey?: string; googleId?: string; provider?: string }>({});
+  const [numbers, setNumbers] = useState<NumberOption[]>([]);
+  const [server, setServer] = useState<ServerInfo | null>(null);
+  useEffect(() => { try { sessionStorage.setItem(wizardStepKey, step); } catch { /* private mode */ } }, [step]);
+  useEffect(() => { if (me.serverRole) void api<ServerInfo>("/api/admin/server").then(setServer, () => undefined); }, [me.serverRole]);
+  const twilioDone = Boolean(state.connection?.selectedNumber);
+  const emailDone = Boolean(state.email?.saved);
+  const gmailDone = Boolean(state.gmail);
+  const aiDone = Boolean(state.ai?.ready);
+  // The questions in order; a question shows only when it still has something to ask.
+  const order: [WizardStep, boolean][] = [
+    ["welcome", true], ["where", true],
+    ["address", !local && Boolean(me.serverRole) && Boolean(server) && !server?.publicUrl],
+    ["twilio", !twilioDone], ["sid", !twilioDone], ["token", !twilioDone], ["number", !twilioDone],
+    ["email", !emailDone], ["resendKey", !emailDone], ["resendFrom", !emailDone],
+    ["gmail", !gmailDone && Boolean(state.gmailConfigured)],
+    ["googleApp", !gmailDone && !state.gmailConfigured], ["googleId", !gmailDone && !state.gmailConfigured && Boolean(me.serverRole)], ["googleSecret", !gmailDone && !state.gmailConfigured && Boolean(me.serverRole)],
+    ["ai", !aiDone], ["aiKey", !aiDone],
+    ["done", true],
+  ];
+  const shown = order.filter(([, show]) => show).map(([id]) => id);
+  const go = (next: WizardStep) => { setHistory((list) => [...list, step]); setStep(next); setValue(""); setError(""); };
+  // The next question after `from` that still applies; `skip` jumps past a whole group ("Do this later").
+  const nextAfter = (from: WizardStep, skipTo?: WizardStep) => {
+    const all = order.map(([id]) => id);
+    const start = skipTo ? all.indexOf(skipTo) : all.indexOf(from) + 1;
+    return order.slice(start).find(([, show]) => show)?.[0] || "done";
+  };
+  const back = () => { const previous = history[history.length - 1]; if (!previous) return; setHistory(history.slice(0, -1)); setStep(previous); setValue(""); setError(""); };
+  const save = async (work: () => Promise<unknown>, then: WizardStep) => {
+    setBusy(true);
+    setError("");
+    try { await work(); await onRefresh(); go(then); } catch (cause) { setError(cause instanceof Error ? cause.message : "That didn't work."); } finally { setBusy(false); }
+  };
+  const finish = () => { try { sessionStorage.removeItem(wizardStepKey); } catch { /* private mode */ } onClose(); };
+  const later: Partial<Record<WizardStep, WizardStep>> = { address: "twilio", twilio: "email", sid: "email", token: "email", number: "email", email: "gmail", resendKey: "gmail", resendFrom: "gmail", gmail: "ai", googleApp: "ai", googleId: "ai", googleSecret: "ai", ai: "done", aiKey: "done" };
+  const skip = () => go(nextAfter(step, later[step]));
+  const typed = value.trim();
+  // What "OK" (or Enter) does on each typed question.
+  const submit = () => {
+    if (busy) return;
+    if (step === "address") return void save(() => api("/api/admin/server/url", { method: "PUT", body: JSON.stringify({ publicUrl: typed }) }), nextAfter(step));
+    if (step === "sid") { if (!/^AC[0-9a-f]{32}$/i.test(typed)) return setError("An Account SID starts with AC and has 34 characters."); draft.current.sid = typed; return go("token"); }
+    if (step === "token") return void (async () => {
+      setBusy(true); setError("");
+      try {
+        const result = await api<{ numbers: NumberOption[] }>("/api/twilio/validate", { method: "POST", body: JSON.stringify({ accountSid: draft.current.sid, authToken: typed }) });
+        draft.current.token = typed;
+        setNumbers(result.numbers);
+        go("number");
+      } catch (cause) { setError(cause instanceof Error ? cause.message : "Twilio didn't accept those."); } finally { setBusy(false); }
+    })();
+    if (step === "resendKey") { if (!/^re_\w+/.test(typed)) return setError("A Resend API key starts with re_."); draft.current.resendKey = typed; return go("resendFrom"); }
+    if (step === "resendFrom") return void save(() => api("/api/email/settings", { method: "PUT", body: JSON.stringify({ key: draft.current.resendKey, from: typed }) }), nextAfter(step));
+    if (step === "googleId") { if (!/\.apps\.googleusercontent\.com$/.test(typed)) return setError("The Client ID ends in .apps.googleusercontent.com."); draft.current.googleId = typed; return go("googleSecret"); }
+    if (step === "googleSecret") return void save(() => api("/api/admin/server/gmail", { method: "PUT", body: JSON.stringify({ clientId: draft.current.googleId, secret: typed }) }), "gmail");
+    if (step === "aiKey") return void save(() => api("/api/ai/settings", { method: "PUT", body: JSON.stringify({ provider: draft.current.provider, model: aiModels[draft.current.provider || "groq"], key: typed }) }), "done");
+  };
+  const connectGmail = () => void (async () => {
+    setBusy(true); setError("");
+    try { sessionStorage.setItem(wizardStepKey, nextAfter("gmail", "ai")); const result = await api<{ url: string }>("/api/gmail/start", { method: "POST" }); window.location.assign(result.url); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : "Couldn't start Gmail."); setBusy(false); }
+  })();
+  useEffect(() => {
+    const keys = (event: globalThis.KeyboardEvent) => { if (event.key === "Escape") finish(); };
+    document.addEventListener("keydown", keys);
+    return () => document.removeEventListener("keydown", keys);
+  }, []);
+  const link = (href: string, label: string) => <a href={href} target="_blank" rel="noreferrer">{label} <ExternalLink size={14} aria-hidden="true" /></a>;
+  const choice = (label: string, hint: string, onPick: () => void) => <button type="button" className="wizard-choice" onClick={onPick} disabled={busy}><b>{label}</b><small>{hint}</small></button>;
+  const input = (props: { label: string; placeholder?: string; type?: string; mono?: boolean }) => <input className={`wizard-input${props.mono ? " is-mono" : ""}`} aria-label={props.label} value={value} onChange={(event) => setValue(event.target.value)} placeholder={props.placeholder} type={props.type || "text"} autoComplete="off" spellCheck={false} autoFocus />;
+  // Each question: title, a line of help, and its answer.
+  const questions: Record<WizardStep, { title: ReactNode; help?: ReactNode; body?: ReactNode; typed?: boolean; noLater?: boolean }> = {
+    welcome: { title: <>Let's set up {state.workspace.name}.</>, help: "A few questions, one at a time. Each one takes a minute, and anything can wait until later.", body: <button type="button" className="primary-button wizard-ok" onClick={() => go(nextAfter("welcome"))} autoFocus>Start <ArrowRight size={18} aria-hidden="true" /></button>, noLater: true },
+    where: { title: "Where is Open Dialer running?", help: "This changes a few of the steps. You can change it later in Settings → Setup.", noLater: true, body: <div className="wizard-choices">
+      {choice("On this computer", "Running on your own PC or Mac. Incoming calls work while this computer and its tunnel are on.", () => { onLocal(true); go(nextAfter("where")); })}
+      {choice("On a server", "Hosted online (Dokploy, a VPS…). Always on, reachable at its own web address.", () => { onLocal(false); go(nextAfter("where")); })}
+    </div> },
+    address: { title: "What's this server's web address?", help: "The address you type to open Open Dialer, like https://dialer.yourcompany.com. Sign-in links, incoming calls and Gmail use it.", body: input({ label: "Public address", placeholder: "https://dialer.yourcompany.com", type: "url", mono: true }), typed: true },
+    twilio: { title: "Do you have a Twilio account?", help: <>Open Dialer calls and texts through your own Twilio account and phone number. You pay Twilio directly, usually a cent or two a minute.</>, body: <div className="wizard-choices">
+      {choice("Yes, I have one", "You'll need its Account SID and Auth Token.", () => go("sid"))}
+      {choice("Not yet", "Create a free trial, buy a number, then come back.", () => window.open("https://www.twilio.com/try-twilio", "_blank", "noreferrer"))}
+    </div> },
+    sid: { title: "Paste your Twilio Account SID.", help: <>On your {link("https://console.twilio.com/", "Twilio Console")} home page, under Account Info. It starts with AC.</>, body: input({ label: "Account SID", placeholder: "AC…", mono: true }), typed: true },
+    token: { title: "Now your Auth Token.", help: "Right under the Account SID (click Show). It's checked with Twilio now, encrypted, and never shown again.", body: input({ label: "Auth Token", type: "password", mono: true }), typed: true },
+    number: { title: "Which number should leads see?", help: numbers.length ? "Your calls and texts come from this number." : <>This Twilio account has no number that can make calls. {link("https://console.twilio.com/us1/develop/phone-numbers/manage/search", "Buy one in Twilio")}, then go back and try again.</>, body: <div className="wizard-choices is-list">
+      {numbers.map((item) => choice(item.number, item.label, () => void save(() => api("/api/twilio/connection", { method: "POST", body: JSON.stringify({ accountSid: draft.current.sid, authToken: draft.current.token, number: item }) }), nextAfter("number"))))}
+    </div> },
+    email: { title: "Send invites and password resets by email?", help: <>With Resend, your team gets their invite and reset links by email. Without it, you copy each link and send it yourself. {local ? "Works the same on this computer." : ""}</>, body: <div className="wizard-choices">
+      {choice("Yes, set up Resend", "Free for up to 3,000 emails a month. Needs a domain you own.", () => go("resendKey"))}
+    </div> },
+    resendKey: { title: "Paste your Resend API key.", help: <>In {link("https://resend.com/api-keys", "Resend → API Keys")}, create a key with sending access. It starts with re_.</>, body: input({ label: "Resend API key", placeholder: "re_…", type: "password", mono: true }), typed: true },
+    resendFrom: { title: "Who should the emails come from?", help: <>A name and an address on a domain you verified in {link("https://resend.com/domains", "Resend → Domains")}.</>, body: input({ label: "Sender", placeholder: `${me.name} <${me.name.split(" ")[0].toLowerCase()}@yourcompany.com>` }), typed: true },
+    gmail: { title: "Email leads from your Gmail?", help: "Connect a Gmail inbox to send emails to leads from it, and see their replies in Unibox. Google will ask you to allow it.", body: <div className="wizard-choices">
+      {choice("Connect Gmail", "Opens Google, then brings you back here.", connectGmail)}
+    </div> },
+    googleApp: me.serverRole
+      ? { title: "Gmail needs a Google app first.", help: <>Once per server: create an OAuth client in {link("https://console.cloud.google.com/", "Google Cloud")} (Settings → Email has the full steps), and add this as an Authorized redirect URI:<code className="wizard-code">{server?.redirect || `${window.location.origin}/api/gmail/callback`}</code></>, body: <button type="button" className="primary-button wizard-ok" onClick={() => go("googleId")}>I have the Client ID <ArrowRight size={18} aria-hidden="true" /></button> }
+      : { title: "Gmail isn't set up on this server yet.", help: "Your server admin adds a Google app once. After that, connect Gmail in Settings → Email.", body: <button type="button" className="primary-button wizard-ok" onClick={() => go(nextAfter("googleApp", "ai"))}>Continue <ArrowRight size={18} aria-hidden="true" /></button>, noLater: true },
+    googleId: { title: "Paste the Google Client ID.", help: "It ends in .apps.googleusercontent.com.", body: input({ label: "Google Client ID", placeholder: "1234567890-abc.apps.googleusercontent.com", mono: true }), typed: true },
+    googleSecret: { title: "And the Client secret.", help: "Stored encrypted for the whole server. Every company uses this app to connect its own Gmail.", body: input({ label: "Google Client secret", placeholder: "GOCSPX-…", type: "password", mono: true }), typed: true },
+    ai: { title: "Turn on AI?", help: "Cleans up script variables and summarizes calls. Optional, and both choices have a free tier.", body: <div className="wizard-choices">
+      {choice("Groq", "Fast, free tier. Get a key at console.groq.com.", () => { draft.current.provider = "groq"; go("aiKey"); })}
+      {choice("OpenRouter", "Many models, some free. Get a key at openrouter.ai.", () => { draft.current.provider = "openrouter"; go("aiKey"); })}
+    </div> },
+    aiKey: { title: `Paste your ${draft.current.provider === "openrouter" ? "OpenRouter" : "Groq"} API key.`, help: <>From {draft.current.provider === "openrouter" ? link("https://openrouter.ai/keys", "openrouter.ai/keys") : link("https://console.groq.com/keys", "console.groq.com/keys")}. It's tested once, then stored encrypted.</>, body: input({ label: "AI API key", type: "password", mono: true }), typed: true },
+    done: { title: "You're ready to call.", noLater: true, help: local ? "Remember: on this computer, keep Open Dialer and its tunnel running to receive calls and texts." : "Anything you skipped is in Settings, and Settings → Setup shows what's left.", body: <>
+      <ul className="wizard-summary">
+        {([["Phone (Twilio)", twilioDone, "twilio"], ["Email invites (Resend)", emailDone || Boolean(state.email?.envFallback), "email"], ["Gmail", gmailDone, state.gmailConfigured ? "gmail" : "googleApp"], ["AI", aiDone, "ai"]] as [string, boolean, WizardStep][]).map(([label, ok, target]) => (
+          <li key={label}><span className={`status status--${ok ? "good" : "quiet"}`}>{ok ? <Check size={12} aria-hidden="true" /> : <Minus size={12} aria-hidden="true" />}{ok ? "Set up" : "Later"}</span><b>{label}</b>{!ok && <button type="button" className="text-link" onClick={() => go(target)}>Set it up now</button>}</li>
+        ))}
+      </ul>
+      <button type="button" className="primary-button wizard-ok" onClick={finish} autoFocus>Start using Open Dialer <ArrowRight size={18} aria-hidden="true" /></button>
+    </> },
+  };
+  const question = questions[step];
+  const position = Math.max(0, shown.indexOf(step));
+  return (
+    <div className="setup-wizard" role="dialog" aria-modal="true" aria-label={`Set up ${state.workspace.name}`}>
+      <div className="setup-wizard__progress" role="progressbar" aria-valuemin={0} aria-valuemax={shown.length - 1} aria-valuenow={position} aria-label="Setup progress"><span style={{ width: `${(position / Math.max(1, shown.length - 1)) * 100}%` }} /></div>
+      <header className="setup-wizard__bar">
+        <span className="brand-logo" role="img" aria-label="Open Dialer" />
+        <button type="button" className="text-link" onClick={finish}>{step === "done" ? "Close" : "Finish later"}</button>
+      </header>
+      <form className="setup-wizard__question" key={step} onSubmit={(event) => { event.preventDefault(); if (question.typed) submit(); }}>
+        {step !== "welcome" && step !== "done" && <span className="setup-wizard__count">{position} <ArrowRight size={14} aria-hidden="true" /></span>}
+        <h1>{question.title}</h1>
+        {question.help && <p className="setup-wizard__help">{question.help}</p>}
+        {question.body}
+        {error && <p className="form-error" role="alert">{error}</p>}
+        {question.typed && (
+          <div className="setup-wizard__ok">
+            <button type="submit" className="primary-button wizard-ok" disabled={busy || !typed}>{busy ? "Checking…" : "OK"} {!busy && <Check size={18} aria-hidden="true" />}</button>
+            <small>or press <kbd>Enter</kbd></small>
+          </div>
+        )}
+        <div className="setup-wizard__nav">
+          {history.length > 0 && <button type="button" className="text-link" onClick={back}>Back</button>}
+          {!question.noLater && later[step] && <button type="button" className="text-link" onClick={skip}>Do this later</button>}
+        </div>
+      </form>
+    </div>
+  );
+}
+
 function Settings({
   me,
   workspace,
@@ -6197,8 +6366,11 @@ function Settings({
   onOpenLead,
   incomingActive,
   onOpenCalls,
+  onRunSetup,
 }: {
   initialPage?: SettingsPage;
+  // Opens the setup wizard again (Settings → Setup).
+  onRunSetup?: () => void;
   onTour: (step: number) => void;
   localSetup: boolean;
   onLocalSetup: (local: boolean) => void;
@@ -6354,7 +6526,7 @@ function Settings({
           ))}
         </aside>
         <div className="settings-content">
-        {page === "audio" ? <AudioSettings /> : page === "setup" ? <SetupChecklist state={fullState} onTour={onTour} local={localSetup} onLocal={onLocalSetup} /> : page === "incoming" ? <IncomingSettings state={fullState} onRefresh={onRefresh} onNotice={onNotice} incomingActive={incomingActive} onOpenCalls={onOpenCalls} localSetup={localSetup} /> : page === "roadmap" ? <Roadmap /> : page === "appearance" ? (
+        {page === "audio" ? <AudioSettings /> : page === "setup" ? <SetupChecklist state={fullState} onTour={onTour} local={localSetup} onLocal={onLocalSetup} onRunSetup={owner ? onRunSetup : undefined} /> : page === "incoming" ? <IncomingSettings state={fullState} onRefresh={onRefresh} onNotice={onNotice} incomingActive={incomingActive} onOpenCalls={onOpenCalls} localSetup={localSetup} /> : page === "roadmap" ? <Roadmap /> : page === "appearance" ? (
           <section className="settings-panel appearance-page">
             <span className="panel-kicker">Account</span>
             <h2>Appearance</h2>
