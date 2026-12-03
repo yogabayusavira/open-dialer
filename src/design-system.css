@@ -1102,22 +1102,34 @@ html[data-theme="light"] { --fu-1: #2b6cb0; --fu-2: #b7791f; --fu-3: #c2410c; --
 .dash-banner__head { align-items: center; }
 .dash-banner h1.dash-date { margin: 0; color: var(--color-text); font-size: var(--font-size-body); font-weight: 500; letter-spacing: 0; line-height: 1.4; }
 .dash-date span { color: var(--color-text-muted); font-weight: 400; font-variant-numeric: tabular-nums; }
-.zone-clocks { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-5); margin: 0; padding: 0; list-style: none; color: var(--color-text-muted); font-size: var(--font-size-meta); }
-.zone-clocks li { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
-.zone-clocks i { width: 6px; height: 6px; border-radius: 50%; background: var(--color-text-faint); }
-.zone-clocks li.is-open i { background: var(--color-positive); }
-.zone-clocks b { color: var(--color-text); font-weight: 500; font-variant-numeric: tabular-nums; }
-.zone-clocks li.is-open span { color: var(--color-positive); }
-.zone-clocks li.is-current b { text-decoration: underline; text-decoration-color: var(--color-border-strong); text-underline-offset: 3px; }
-.region-picker__heading { display: grid; gap: var(--space-1); color: var(--color-text); font-size: var(--font-size-meta); }
-.region-picker__heading span, .region-picker__hint { color: var(--color-text-muted); font-size: var(--font-size-meta); font-weight: 400; }
-.zone-clocks { gap: var(--space-2); }
-.zone-clocks li { white-space: normal; }
-.zone-clocks button { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 36px; padding: var(--space-2) var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-control); background: var(--color-surface); color: var(--color-text-muted); font: inherit; text-align: left; cursor: pointer; }
+/* Calling windows: one digital clock per time zone, in a row that scrolls sideways. The settings button stays put
+   on the right and picks which zones show (kept on this device). */
+.zone-clocks-row { display: flex; align-items: stretch; gap: var(--space-2); min-width: 0; }
+.zone-clocks { display: flex; flex: 1; gap: var(--space-2); min-width: 0; margin: 0; padding: 0 0 var(--space-1); overflow-x: auto; overscroll-behavior-x: contain; scroll-snap-type: x proximity; scrollbar-width: thin; list-style: none; color: var(--color-text-muted); font-size: var(--font-size-meta); }
+.zone-clocks li { flex: none; scroll-snap-align: start; }
+.zone-clocks button { display: grid; gap: 2px; min-width: 156px; height: 100%; padding: var(--space-2) var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-control); background: var(--color-surface); color: var(--color-text-muted); font: inherit; text-align: left; cursor: pointer; }
 .zone-clocks button:hover, .zone-clocks button[aria-pressed="true"] { border-color: var(--color-accent-text); background: var(--color-accent-subtle); }
 .zone-clocks button:disabled { cursor: not-allowed; opacity: .65; }
 .zone-clocks button:focus-visible { outline: 2px solid var(--color-accent-text); outline-offset: 2px; }
-.zone-clocks .zone-clocks__name { color: var(--color-text); font-weight: 600; }
+.zone-clocks__name { display: flex; align-items: center; gap: 6px; color: var(--color-text); font-weight: 600; white-space: nowrap; }
+.zone-clocks i { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--color-text-faint); }
+.zone-clocks li.is-open i { background: var(--color-positive); }
+.zone-clocks__time { display: flex; align-items: baseline; color: var(--color-text); font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: var(--font-size-title); font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: 0.02em; line-height: 1.2; }
+.zone-clocks li.is-open .zone-clocks__time { color: var(--color-positive); }
+.zone-clocks__time small { margin-left: 4px; font-family: inherit; font-size: var(--font-size-label); font-weight: 600; letter-spacing: 0.04em; }
+.zone-clocks__colon { animation: zone-colon 2s steps(1) infinite; }
+@keyframes zone-colon { 50% { opacity: 0.25; } }
+@media (prefers-reduced-motion: reduce) { .zone-clocks__colon { animation: none; } }
+.zone-clocks__meta { white-space: nowrap; }
+.zone-clocks li.is-open .zone-clocks__meta { color: var(--color-positive); }
+.zone-clocks li.is-current .zone-clocks__time { text-decoration: underline; text-decoration-color: var(--color-border-strong); text-decoration-thickness: 1px; text-underline-offset: 4px; }
+.zone-clocks__empty { align-self: center; padding: var(--space-2) 0; }
+.zone-clocks-row > .row-menu { flex: none; align-self: flex-start; }
+.zone-clocks-row .row-menu__list { max-height: 320px; overflow-y: auto; }
+.zone-clocks-row .row-menu__list button small { margin-left: auto; color: var(--color-text-muted); font-size: var(--font-size-meta); font-variant-numeric: tabular-nums; }
+.zone-clocks__box { flex: none; width: 16px; height: 16px; }
+.region-picker__heading { display: grid; gap: var(--space-1); color: var(--color-text); font-size: var(--font-size-meta); }
+.region-picker__heading span, .region-picker__hint { color: var(--color-text-muted); font-size: var(--font-size-meta); font-weight: 400; }
 .region-picker__active, .region-picker__suggestion { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); color: var(--color-text-muted); font-size: var(--font-size-meta); }
 .region-picker__active span, .region-picker__suggestion b { color: var(--color-text); font-weight: 600; }
 .region-picker__hint { margin: 0; }

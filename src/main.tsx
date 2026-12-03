@@ -33,6 +33,7 @@ import {
   Search,
   ShieldCheck,
   SlidersHorizontal,
+  Settings2,
   Sparkles,
   UserPlus,
   Users,
@@ -2438,21 +2439,49 @@ function ZoneClocks({ leads, current, now, region, onPick, disabled }: { leads: 
     zones.set(found.zone, entry);
   }
   const rows = [...zones].sort((left, right) => right[1].count - left[1].count);
+  // Zones switched off with the settings button, kept on this device. Stored as hidden so a new zone shows up by itself.
+  const [hidden, setHidden] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem("open-dialer-hidden-zones") || "[]"); } catch { return []; } });
+  const toggle = (zone: string) => {
+    const next = hidden.includes(zone) ? hidden.filter((item) => item !== zone) : [...hidden, zone];
+    setHidden(next);
+    localStorage.setItem("open-dialer-hidden-zones", JSON.stringify(next));
+  };
+  const labelFor = (zone: string) => {
+    const name = zoneName(zone);
+    return rows.filter(([, row]) => zoneName(row.zone) === name).length > 1 ? `${name} · ${zone.split("/").pop()!.replace(/_/g, " ")}` : name;
+  };
+  const shown = rows.filter(([key]) => !hidden.includes(key));
   return (
-    <ul className="zone-clocks" aria-label="Local times where your leads are">
-      {rows.map(([key, { zone, count }]) => {
-        const name = zoneName(zone);
-        const label = rows.filter(([, row]) => zoneName(row.zone) === name).length > 1 ? `${name} · ${zone.split("/").pop()!.replace(/_/g, " ")}` : name;
-        const clock = zoneClock(zone, now);
-        if (!clock) return null;
-        const note = hoursNote(clock);
-        return (
-          <li key={key} className={`${note.open ? "is-open" : ""}${zone === current ? " is-current" : ""}`}>
-            <button type="button" disabled={disabled} aria-pressed={region?.kind === "zone" && region.value === zone} onClick={() => onPick(zone)}><i aria-hidden="true" /><span className="zone-clocks__name">{label}</span> <b>{clock.label}</b> <span>{count} lead{count === 1 ? "" : "s"} · {note.text}</span></button>
-          </li>
-        );
-      })}
-    </ul>
+    <div className="zone-clocks-row">
+      <ul className="zone-clocks" aria-label="Local times where your leads are">
+        {shown.map(([key, { zone, count }]) => {
+          const clock = zoneClock(zone, now);
+          if (!clock) return null;
+          const note = hoursNote(clock);
+          // "2:20 PM" → big "2:20" with a blinking colon and a small "PM"; 24-hour locales have no period.
+          const [, time = clock.label, period = ""] = clock.label.match(/^(.*?)\s*([AaPp]\.?\s?[Mm]\.?)?$/) || [];
+          const [hours, minutes] = time.split(":");
+          return (
+            <li key={key} className={`${note.open ? "is-open" : ""}${zone === current ? " is-current" : ""}`}>
+              <button type="button" disabled={disabled} aria-pressed={region?.kind === "zone" && region.value === zone} aria-label={`${labelFor(zone)}, ${clock.label}, ${count} lead${count === 1 ? "" : "s"}, ${note.text}`} onClick={() => onPick(zone)}>
+                <span className="zone-clocks__name"><i aria-hidden="true" />{labelFor(zone)}</span>
+                <b className="zone-clocks__time" aria-hidden="true">{minutes === undefined ? time : <>{hours}<span className="zone-clocks__colon">:</span>{minutes}</>}{period && <small>{period}</small>}</b>
+                <span className="zone-clocks__meta">{count} lead{count === 1 ? "" : "s"} · {note.text}</span>
+              </button>
+            </li>
+          );
+        })}
+        {!shown.length && <li className="zone-clocks__empty">{rows.length ? "Every time zone is switched off. Pick some with the settings button." : "No leads with a state yet."}</li>}
+      </ul>
+      {rows.length > 0 && (
+        <RowMenu label="Choose which time zones to show" icon={<Settings2 size={18} aria-hidden="true" />}>
+          {() => <>
+            {rows.map(([key, { zone, count }]) => <button key={key} type="button" role="menuitemcheckbox" aria-checked={!hidden.includes(key)} onClick={() => toggle(key)}>{hidden.includes(key) ? <span className="zone-clocks__box" aria-hidden="true" /> : <Check size={16} aria-hidden="true" />}{labelFor(zone)}<small>{count}</small></button>)}
+            {hidden.length > 0 && <p><button type="button" className="text-link" onClick={() => { setHidden([]); localStorage.removeItem("open-dialer-hidden-zones"); }}>Show all</button></p>}
+          </>}
+        </RowMenu>
+      )}
+    </div>
   );
 }
 
@@ -7490,7 +7519,7 @@ function useAdminCompanies(onNotice: (message: string) => void) {
   return [companies, load] as const;
 }
 // The "…" menu at the end of an admin row. Closes on a pick, a click elsewhere, or Escape.
-function RowMenu({ label, children }: { label: string; children: (close: () => void) => ReactNode }) {
+function RowMenu({ label, icon, children }: { label: string; icon?: ReactNode; children: (close: () => void) => ReactNode }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -7503,7 +7532,7 @@ function RowMenu({ label, children }: { label: string; children: (close: () => v
   }, [open]);
   return (
     <div className="row-menu" ref={box}>
-      <button type="button" className="icon-button" aria-label={label} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}><MoreHorizontal size={18} aria-hidden="true" /></button>
+      <button type="button" className="icon-button" aria-label={label} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>{icon || <MoreHorizontal size={18} aria-hidden="true" />}</button>
       {open && <div className="row-menu__list" role="menu">{children(() => setOpen(false))}</div>}
     </div>
   );
