@@ -72,34 +72,18 @@ incoming message routing that needs separate configuration.
 
 ## Screenshots
 
-<p align="center"><img src="docs/screenshots/dialer.png" alt="The dialer: calling windows by time zone, the lead list, and the lead's details, local time and opening hours" width="900"></p>
-<p align="center"><sub>The dialer: calling windows by time zone, who you're calling, their local time and opening hours, pinned details and the script.</sub></p>
+<p align="center"><img src="docs/screenshots/dialer-light.png" alt="Open Dialer in Light theme, showing calling windows and a lead's details" width="900"></p>
+<p align="center"><sub>The dialer in Light: calling windows, the lead queue and the selected lead.</sub></p>
 
 <table>
   <tr>
-    <td width="50%"><img src="public/appearance-dark.webp" alt="Open Dialer in Dark theme"><br><sub>Dark theme</sub></td>
-    <td width="50%"><img src="public/appearance-cubes.webp" alt="Open Dialer in PlayStation theme"><br><sub>PlayStation theme</sub></td>
+    <td width="50%"><img src="docs/screenshots/dialer-dark.png" alt="Open Dialer in Dark theme"><br><sub>Dark theme</sub></td>
+    <td width="50%"><img src="docs/screenshots/dialer-playstation.png" alt="Open Dialer in PlayStation theme"><br><sub>PlayStation theme</sub></td>
   </tr>
 </table>
 
-<table>
-  <tr>
-    <td width="50%"><img src="docs/screenshots/automations.png" alt="An automation on the canvas: call outcome, an If with Yes and No branches to two texts, and a wait then follow-up"><br><sub>Automations: connect nodes into branches, like an If that texts each kind of lead differently.</sub></td>
-    <td width="50%"><img src="docs/screenshots/pipeline.png" alt="The pipeline board with stages"><br><sub>Pipeline: drag leads between stages; deal values add up.</sub></td>
-  </tr>
-  <tr>
-    <td width="50%"><img src="docs/screenshots/leads.png" alt="The leads list"><br><sub>Leads: who to call next, follow-ups and the do-not-call list.</sub></td>
-    <td width="50%"><img src="docs/screenshots/features-and-costs.png" alt="Settings, Features and costs"><br><sub>Features & costs: what each part costs, with a switch for paid extras.</sub></td>
-  </tr>
-  <tr>
-    <td width="50%"><img src="docs/screenshots/campaigns.png" alt="Campaign cards"><br><sub>Campaigns: each with its script, leads and settings.</sub></td>
-    <td width="50%"><img src="docs/screenshots/dashboard.png" alt="The dashboard"><br><sub>Dashboard: today's calls, follow-ups and results.</sub></td>
-  </tr>
-  <tr>
-    <td width="50%"><img src="docs/screenshots/scripts.png" alt="A campaign's scripts with calls, connects and meeting rate for each"><br><sub>Scripts: several per campaign, each with its own calls, connects and meeting rate.</sub></td>
-    <td width="50%"><img src="docs/screenshots/voicemails.png" alt="Recorded voicemails with what each one says and its campaign tag"><br><sub>Voicemails: record once, tag the campaign, see what each one says.</sub></td>
-  </tr>
-</table>
+<p align="center"><img src="docs/screenshots/composer-playstation.png" alt="Email composer with a sample follow-up, shown in PlayStation theme" width="900"></p>
+<p align="center"><sub>Compose a follow-up from Unibox.</sub></p>
 
 <sub>Screenshots use made-up businesses and 555 numbers.</sub>
 
