@@ -2429,6 +2429,28 @@ function zoneName(zone: string) {
   return zoneNames.get(zone)!;
 }
 // One clock per time zone that has leads still to work, biggest first, plus your own time.
+// A small wall clock for one time zone. The hands turn by themselves (CSS), started once from the zone's time, so the
+// card doesn't re-render every second. With reduced motion the second hand is hidden.
+function ClockFace({ zone }: { zone: string }) {
+  const [start] = useState(() => {
+    const now = new Date();
+    const clock = zoneClock(zone, now);
+    return clock ? (clock.hour % 12) * 3600 + clock.minute * 60 + now.getSeconds() : 0;
+  });
+  const turn = (seconds: number, at: number): CSSProperties => ({ animationDuration: `${seconds}s`, animationDelay: `-${at}s` });
+  return (
+    <svg className="clock-face" viewBox="0 0 100 100" aria-hidden="true">
+      <circle className="clock-face__dial" cx="50" cy="50" r="47" />
+      {Array.from({ length: 60 }, (_, tick) => tick % 5 === 0
+        ? <line key={tick} className={`clock-face__hour-mark${tick % 15 === 0 ? " is-quarter" : ""}`} x1="50" y1="8" x2="50" y2={tick % 15 === 0 ? 17 : 15} transform={`rotate(${tick * 6} 50 50)`} />
+        : <line key={tick} className="clock-face__minute-mark" x1="50" y1="8" x2="50" y2="11" transform={`rotate(${tick * 6} 50 50)`} />)}
+      <line className="clock-face__hand clock-face__hand--hour" x1="50" y1="56" x2="50" y2="28" style={turn(43200, start)} />
+      <line className="clock-face__hand clock-face__hand--minute" x1="50" y1="58" x2="50" y2="15" style={turn(3600, start % 3600)} />
+      <g className="clock-face__hand clock-face__hand--second" style={turn(60, start % 60)}><line x1="50" y1="62" x2="50" y2="12" /><circle cx="50" cy="50" r="2.6" /></g>
+      <circle className="clock-face__pin" cx="50" cy="50" r="1.2" />
+    </svg>
+  );
+}
 function ZoneClocks({ leads, current, now, region, onPick, disabled }: { leads: Lead[]; current: string | null; now: Date; region: CallingRegion | null; onPick: (zone: string) => void; disabled: boolean }) {
   const zones = new Map<string, { zone: string; count: number }>();
   for (const lead of leads) {
@@ -2458,15 +2480,12 @@ function ZoneClocks({ leads, current, now, region, onPick, disabled }: { leads: 
           const clock = zoneClock(zone, now);
           if (!clock) return null;
           const note = hoursNote(clock);
-          // "2:20 PM" → big "2:20" with a blinking colon and a small "PM"; 24-hour locales have no period.
-          const [, time = clock.label, period = ""] = clock.label.match(/^(.*?)\s*([AaPp]\.?\s?[Mm]\.?)?$/) || [];
-          const [hours, minutes] = time.split(":");
           return (
             <li key={key} className={`${note.open ? "is-open" : ""}${zone === current ? " is-current" : ""}`}>
               <button type="button" disabled={disabled} aria-pressed={region?.kind === "zone" && region.value === zone} aria-label={`${labelFor(zone)}, ${clock.label}, ${count} lead${count === 1 ? "" : "s"}, ${note.text}`} onClick={() => onPick(zone)}>
-                <span className="zone-clocks__name"><i aria-hidden="true" />{labelFor(zone)}</span>
-                <b className="zone-clocks__time" aria-hidden="true">{minutes === undefined ? time : <>{hours}<span className="zone-clocks__colon">:</span>{minutes}</>}{period && <small>{period}</small>}</b>
-                <span className="zone-clocks__meta">{count} lead{count === 1 ? "" : "s"} · {note.text}</span>
+                <span className="zone-clocks__top" aria-hidden="true"><span className="zone-clocks__name">{labelFor(zone)}</span><span className="zone-clocks__count">{count}</span></span>
+                <ClockFace zone={zone} />
+                <span className="zone-clocks__meta" aria-hidden="true">{note.text}</span>
               </button>
             </li>
           );
@@ -2820,7 +2839,6 @@ function DashboardBanner({ state, selected, setup, onStart, onAddLead, onGuide, 
       </div>
       <div className="dash-banner__body">
         <div className="dash-banner__main">
-        <div className="region-picker__heading"><b>Calling windows</b><span>Choose a time zone or state to filter the queue · 8 AM–9 PM local time</span></div>
         <ZoneClocks leads={available} current={zone ? zone.zone : null} now={now} region={region} onPick={(area) => pick("zone", area)} disabled={calling} />
         {region && <div className="region-picker__active"><span>Showing {region.kind === "state" ? stateZones.find(([code]) => code === region.value)?.[1] || region.value : zoneName(region.value)} · {available.filter((lead) => matchesCallingRegion(lead, region)).length} in queue</span><button type="button" className="text-link" disabled={calling} onClick={() => onRegionChange(null)}>Show all areas</button></div>}
         {suggestion && !calling && <div className="region-picker__suggestion"><span>More time to call: <b>{zoneName(suggestion.area)}</b> · {suggestion.count} in queue · {suggestion.clock?.label}</span><button type="button" className="text-link" onClick={() => pick("zone", suggestion.area)}>View leads</button></div>}
