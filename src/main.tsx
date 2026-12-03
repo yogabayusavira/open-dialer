@@ -199,7 +199,6 @@ type State = {
   workspace: { id: string; name: string };
   team: Member[];
   emailReady?: boolean;
-  companies?: { id: string; name: string; people: Member[] }[];
 };
 // role is stored as "owner" (shown as Manager) so older builds can share the data; serverRole is who runs the install.
 type Member = { id: string; name: string; role: "owner" | "caller"; email?: string; pending?: boolean; serverRole?: "owner" | "sudo" | "admin" };
@@ -235,6 +234,7 @@ type SettingsPage =
   | "email"
   | "costs"
   | "companies"
+  | "admins"
   | "setup"
   | "roadmap"
   | "appearance"
@@ -1736,7 +1736,6 @@ function App() {
             workspace={state.workspace}
             team={state.team}
             emailReady={Boolean(state.emailReady)}
-            companies={state.companies || []}
             onSignOut={signOut}
             connection={state.connection}
             bookingUrl={state.settings?.bookingUrl || ""}
@@ -6145,7 +6144,6 @@ function Settings({
   workspace,
   team,
   emailReady,
-  companies,
   onSignOut,
   connection,
   bookingUrl,
@@ -6183,7 +6181,6 @@ function Settings({
   workspace: { id: string; name: string };
   team: Member[];
   emailReady: boolean;
-  companies: { id: string; name: string; people: Member[] }[];
   onSignOut: () => void;
   connection: Connection | null;
   bookingUrl: string;
@@ -6284,7 +6281,8 @@ function Settings({
       { title: "Costs", items: [{ id: "costs", label: "Features & costs", icon: ChartColumn }] },
       { title: "Calling", items: [{ id: "audio", label: "Audio", icon: Volume2 }, { id: "numbers", label: "Phone numbers", icon: Phone }, { id: "incoming", label: "Incoming calls and texts", icon: Phone }, { id: "booking", label: "Booking link", icon: CalendarPlus }] },
       { title: "Integrations", items: [{ id: "ai", label: "AI", icon: Sparkles }, { id: "email", label: "Email", icon: Mail }] },
-      { title: "Workspace", items: [{ id: "team", label: "Team", icon: Users }, { id: "fields", label: "Custom fields", icon: SlidersHorizontal }, { id: "logs", label: "Logs", icon: ClipboardList }, ...(me.serverRole ? [{ id: "companies" as const, label: "Companies", icon: Building2 }] : [])] },
+      { title: "Workspace", items: [{ id: "team", label: "Team", icon: Users }, { id: "fields", label: "Custom fields", icon: SlidersHorizontal }, { id: "logs", label: "Logs", icon: ClipboardList }] },
+      ...(me.serverRole ? [{ title: "Admin", items: [{ id: "companies" as const, label: "Companies", icon: Building2 }, { id: "admins" as const, label: "Admins", icon: ShieldCheck }] }] : []),
     ],
     account: [
       ...(owner ? [] : [{ title: "Getting started", items: [{ id: "setup" as const, label: "Setup", icon: BadgeCheck }, { id: "roadmap" as const, label: "Roadmap", icon: Workflow }] }]),
@@ -6505,7 +6503,7 @@ function Settings({
       </article>
           </section>
         ) : (
-          <SettingsPanel page={page} fullState={fullState} onOpen={(next) => setPage(next)} me={me} workspace={workspace} team={team} emailReady={emailReady} companies={companies} onSignOut={onSignOut} connection={connection} onNotice={onNotice} bookingUrl={bookingUrl} ai={ai} campaignSettings={campaignSettings} leads={leads} savedFields={fields} onRefresh={onRefresh} />
+          <SettingsPanel page={page} fullState={fullState} onOpen={(next) => setPage(next)} me={me} workspace={workspace} team={team} emailReady={emailReady} onSignOut={onSignOut} connection={connection} onNotice={onNotice} bookingUrl={bookingUrl} ai={ai} campaignSettings={campaignSettings} leads={leads} savedFields={fields} onRefresh={onRefresh} />
         )}
         </div>
       </div>
@@ -6924,7 +6922,6 @@ function SettingsPanel({
   workspace,
   team,
   emailReady,
-  companies,
   onSignOut,
   connection,
   onNotice,
@@ -6946,7 +6943,6 @@ function SettingsPanel({
   workspace: { id: string; name: string };
   team: Member[];
   emailReady: boolean;
-  companies: { id: string; name: string; people: Member[] }[];
   onSignOut: () => void;
   connection: Connection | null;
   onNotice: (message: string) => void;
@@ -7006,7 +7002,8 @@ function SettingsPanel({
   if (page === "costs") return <CostsSettings state={fullState} onOpen={onOpen} onRefresh={onRefresh} onNotice={onNotice} />;
   if (page === "email") return <EmailSettings email={fullState.email} gmail={fullState.gmail} gmailConfigured={Boolean(fullState.gmailConfigured)} onRefresh={onRefresh} onNotice={onNotice} />;
   if (page === "team") return <TeamSettings me={me} workspace={workspace} team={team} emailReady={emailReady} onRefresh={onRefresh} onNotice={onNotice} />;
-  if (page === "companies") return <CompaniesSettings companies={companies} emailReady={emailReady} onRefresh={onRefresh} onNotice={onNotice} />;
+  if (page === "companies") return <CompaniesSettings emailReady={emailReady} onNotice={onNotice} />;
+  if (page === "admins") return <AdminsSettings me={me} onRefresh={onRefresh} onNotice={onNotice} />;
   if (page === "fields") {
     return (
       <section className="settings-panel">
@@ -7134,43 +7131,167 @@ function TeamSettings({ me, workspace, team, emailReady, onRefresh, onNotice }: 
   );
 }
 
-// App admins only: every company on this server, and inviting a new one (its owner gets the invite).
-function CompaniesSettings({ companies, emailReady, onRefresh, onNotice }: { companies: { id: string; name: string; people: Member[] }[]; emailReady: boolean; onRefresh: () => Promise<unknown>; onNotice: (message: string) => void }) {
+// Admin settings. Anyone with a server role: every company on this server, its status, and adding, renaming or deleting one.
+type AdminCompany = { id: string; name: string; people: Member[]; twilio: boolean; email: boolean; gmail: boolean; ai: boolean };
+function useAdminCompanies(onNotice: (message: string) => void) {
+  const [companies, setCompanies] = useState<AdminCompany[] | null>(null);
+  const load = () => api<{ companies: AdminCompany[] }>("/api/admin/companies").then((result) => setCompanies(result.companies)).catch((error) => onNotice(error instanceof Error ? error.message : "Couldn't load the companies."));
+  useEffect(() => { void load(); }, []);
+  return [companies, load] as const;
+}
+function CompaniesSettings({ emailReady, onNotice }: { emailReady: boolean; onNotice: (message: string) => void }) {
+  const [companies, load] = useAdminCompanies(onNotice);
   const [issued, setIssued] = useState<{ who: string; link: string } | null>(null);
-  const add = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const form = event.currentTarget;
+  const [search, setSearch] = useState("");
+  const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
+  const run = async <T,>(work: () => Promise<T>, done: (result: T) => string) => {
     try {
-      const result = await api<{ user: Member } & LinkResult>("/api/companies", { method: "POST", body: JSON.stringify(Object.fromEntries(new FormData(form))) });
-      setIssued(result.link ? { who: result.user.name, link: result.link } : null);
-      form.reset();
-      await onRefresh();
-      onNotice(linkNotice(result, result.user.name, result.user.email || "", "Manager invite"));
+      const result = await work();
+      await load();
+      onNotice(done(result));
     } catch (error) {
-      onNotice(error instanceof Error ? error.message : "Couldn't add that company.");
+      onNotice(error instanceof Error ? error.message : "That didn't work.");
     }
   };
+  const add = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const fields = Object.fromEntries(new FormData(form));
+    void run(async () => {
+      const result = await api<{ user: Member } & LinkResult>("/api/companies", { method: "POST", body: JSON.stringify(fields) });
+      setIssued(result.link ? { who: result.user.name, link: result.link } : null);
+      form.reset();
+      return result;
+    }, (result) => linkNotice(result, result.user.name, result.user.email || "", "Manager invite"));
+  };
+  const resend = (person: Member) => void run(async () => {
+    const result = await api<{ user: Member } & LinkResult>("/api/admin/people/link", { method: "POST", body: JSON.stringify({ id: person.id }) });
+    setIssued(result.link ? { who: person.name, link: result.link } : null);
+    return result;
+  }, (result) => linkNotice(result, person.name, person.email || "", "New invite"));
+  const remove = (company: AdminCompany) => {
+    const typed = window.prompt(`Delete ${company.name}? This removes its leads, calls, recordings, messages, scripts, automations, voicemails and its ${company.people.length} ${company.people.length === 1 ? "person" : "people"}. It can't be undone. Phone numbers stay in its Twilio account.\n\nType the company's name to delete it:`);
+    if (typed === null) return;
+    if (typed.trim() !== company.name) return onNotice("The name didn't match, so nothing was deleted.");
+    void run(() => api(`/api/admin/companies/${company.id}`, { method: "DELETE", body: JSON.stringify({ name: typed.trim() }) }), () => `${company.name} deleted.`);
+  };
+  const shown = (companies || []).filter((company) => !search.trim() || `${company.name} ${company.people.map((person) => `${person.name} ${person.email}`).join(" ")}`.toLowerCase().includes(search.trim().toLowerCase()));
+  const status = (company: AdminCompany) => ([["Twilio", company.twilio], ["Email", company.email || company.gmail], ["AI", company.ai]] as const).map(([label, ok]) => `${label} ${ok ? "on" : "off"}`).join(" · ");
   return (
     <section className="settings-panel">
       <span className="panel-kicker">Admin</span>
       <h2>Companies</h2>
-      <p>Each company has its own workspace. Nobody can see another company's leads, calls or scripts.</p>
-      <ul className="team-list">
-        {companies.map((company) => (
-          <li key={company.id}>
-            <span><b>{company.name}</b><small>{company.people.map((person) => `${person.name} (${person.role === "owner" ? "manager" : "caller"}${person.pending ? ", invited" : ""})`).join(", ") || "No one yet"}</small></span>
-          </li>
-        ))}
-      </ul>
+      <p>Each company has its own workspace. Its people only see their own company's leads, calls and scripts.</p>
+      {(companies?.length || 0) > 8 && <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search companies or people" aria-label="Search companies" />}
+      {!companies ? <p className="field-hint">Loading companies…</p> : (
+        <ul className="team-list">
+          {shown.map((company) => {
+            const managers = company.people.filter((person) => person.role === "owner");
+            const waiting = managers.filter((person) => person.pending);
+            return (
+              <li key={company.id}>
+                {renaming?.id === company.id ? (
+                  <form className="inline-form" onSubmit={(event) => { event.preventDefault(); void run(() => api(`/api/admin/companies/${company.id}`, { method: "PATCH", body: JSON.stringify({ name: renaming.name }) }), () => "Company renamed.").then(() => setRenaming(null)); }}>
+                    <input value={renaming.name} onChange={(event) => setRenaming({ id: company.id, name: event.target.value })} aria-label="Company name" required autoFocus />
+                    <button className="quiet-button" type="submit" disabled={!renaming.name.trim() || renaming.name.trim() === company.name}>Save</button>
+                    <button className="text-link" type="button" onClick={() => setRenaming(null)}>Cancel</button>
+                  </form>
+                ) : (
+                  <span><b>{company.name}</b><small>{managers.length ? `Manager: ${managers.map((person) => `${person.name}${person.pending ? " (invited)" : ""}`).join(", ")}` : "No manager"} · {company.people.length} {company.people.length === 1 ? "person" : "people"}</small><small>{status(company)}</small></span>
+                )}
+                {renaming?.id !== company.id && (
+                  <>
+                    <button type="button" className="text-link" onClick={() => setRenaming({ id: company.id, name: company.name })}>Rename</button>
+                    {waiting.map((person) => <button key={person.id} type="button" className="text-link" onClick={() => resend(person)}>Resend invite{waiting.length > 1 ? ` to ${person.name}` : ""}</button>)}
+                    {company.people.some((person) => person.serverRole)
+                      ? <em title="Remove the admins in this company first">Has admins</em>
+                      : <button type="button" className="text-link danger-link" onClick={() => remove(company)}>Delete</button>}
+                  </>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
       {issued && <LinkCallout who={issued.who} link={issued.link} onClose={() => setIssued(null)} />}
       <h3>Add a company</h3>
-      {!emailReady && <p className="field-hint">Email isn't set up on this server yet, so you'll get a link to send the manager yourself.</p>}
-      <form className="settings-form team-add" onSubmit={(event) => void add(event)}>
+      {!emailReady && <p className="field-hint">Email isn't set up in your company yet, so you'll get a link to send the manager yourself.</p>}
+      <form className="settings-form team-add" onSubmit={add}>
         <label>Company<input name="company" autoComplete="off" required /></label>
         <label>Manager's name<input name="name" autoComplete="off" required /></label>
         <label>Manager's email<input name="email" type="email" autoComplete="off" required /></label>
         <button className="primary-button" type="submit"><Mail size={16} aria-hidden="true" /> Invite manager</button>
       </form>
+    </section>
+  );
+}
+
+// Everyone who runs this server. Sudo admins and the Owner change admins; the Owner can hand the server to someone else.
+function AdminsSettings({ me, onRefresh, onNotice }: { me: Member; onRefresh: () => Promise<unknown>; onNotice: (message: string) => void }) {
+  const [companies, load] = useAdminCompanies(onNotice);
+  const canChange = (me.serverRole ? serverRanks[me.serverRole] : 0) >= 2;
+  const run = async (work: () => Promise<unknown>, done: string) => {
+    try {
+      await work();
+      await Promise.all([load(), onRefresh()]);
+      onNotice(done);
+    } catch (error) {
+      onNotice(error instanceof Error ? error.message : "That didn't work.");
+    }
+  };
+  const people = (companies || []).flatMap((company) => company.people.map((person) => ({ ...person, company: company.name })));
+  const admins = people.filter((person) => person.serverRole).sort((a, b) => serverRanks[b.serverRole!] - serverRanks[a.serverRole!]);
+  const setRole = (person: { id?: string; email?: string; name?: string }, serverRole: "admin" | "sudo" | null) =>
+    run(() => api("/api/admin/people", { method: "PATCH", body: JSON.stringify({ ...(person.id ? { id: person.id } : { email: person.email }), serverRole }) }), serverRole ? `${person.name || person.email} is now ${serverRole === "sudo" ? "a sudo admin" : "an admin"}.` : `${person.name} is no longer an admin.`);
+  const transfer = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const id = String(new FormData(event.currentTarget).get("id") || "");
+    const next = people.find((person) => person.id === id);
+    if (!next || !window.confirm(`Make ${next.name} the Owner of this Open Dialer? You become a sudo admin, and only ${next.name} can hand it back.`)) return;
+    void run(() => api("/api/admin/transfer", { method: "POST", body: JSON.stringify({ id }) }), `${next.name} is now the Owner.`);
+  };
+  return (
+    <section className="settings-panel">
+      <span className="panel-kicker">Admin</span>
+      <h2>Admins</h2>
+      <p>Admins can open every company, add, rename and delete companies, and change server settings. Sudo admins can also add and remove admins. The Owner can't be changed or removed.</p>
+      {!companies ? <p className="field-hint">Loading admins…</p> : (
+        <ul className="team-list">
+          {admins.map((person) => (
+            <li key={person.id}>
+              <span className="account-summary__avatar"><img src={`https://api.dicebear.com/7.x/notionists/svg?seed=${encodeURIComponent(person.id)}`} alt="" /></span>
+              <span><b>{person.name}{person.id === me.id ? " (you)" : ""}</b><small>{person.email} · {person.company}</small></span>
+              {person.id === me.id || !canChange || person.serverRole === "owner" ? <em>{serverRoleLabels[person.serverRole!]}</em> : (
+                <>
+                  <select value={person.serverRole} aria-label={`${person.name}'s admin role`} onChange={(event) => void setRole(person, event.target.value as "admin" | "sudo")}>
+                    <option value="admin">Admin</option>
+                    <option value="sudo">Sudo admin</option>
+                  </select>
+                  <button type="button" className="text-link danger-link" onClick={() => { if (window.confirm(`Take away ${person.name}'s admin role? They stay in ${person.company} as they are.`)) void setRole(person, null); }}>Remove admin</button>
+                </>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      <h3>Add an admin</h3>
+      {canChange ? (
+        <form className="settings-form team-add" onSubmit={(event) => { event.preventDefault(); const form = event.currentTarget; const fields = new FormData(form); void setRole({ email: String(fields.get("email")) }, fields.get("serverRole") as "admin" | "sudo").then(() => form.reset()); }}>
+          <label>Email<input name="email" type="email" autoComplete="off" placeholder="Someone who already has an account" required /></label>
+          <label>Role<select name="serverRole" defaultValue="admin"><option value="admin">Admin</option><option value="sudo">Sudo admin</option></select></label>
+          <button className="primary-button" type="submit"><ShieldCheck size={16} aria-hidden="true" /> Make admin</button>
+        </form>
+      ) : <p className="field-hint">Only a sudo admin or the Owner can add or remove admins.</p>}
+      {me.serverRole === "owner" && (
+        <>
+          <h3>Hand over ownership</h3>
+          <p>The new Owner must have signed in at least once. You become a sudo admin.</p>
+          <form className="settings-form team-add" onSubmit={transfer}>
+            <label>New Owner<select name="id" defaultValue="" required><option value="" disabled>Pick a person</option>{people.filter((person) => person.id !== me.id && !person.pending).map((person) => <option key={person.id} value={person.id}>{person.name} ({person.email}, {person.company})</option>)}</select></label>
+            <button className="quiet-button" type="submit">Make Owner</button>
+          </form>
+        </>
+      )}
     </section>
   );
 }

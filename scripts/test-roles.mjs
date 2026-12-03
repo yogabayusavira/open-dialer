@@ -50,8 +50,8 @@ try {
   // The installer from before server roles becomes the Owner; stored roles stay readable by older builds.
   const annState = (await api("ann", "/api/state")).body;
   assert.equal(annState.me.serverRole, "owner");
-  assert.ok(annState.companies, "the Owner sees Companies");
-  assert.equal((await api("bob", "/api/state")).body.companies, undefined, "a plain manager doesn't");
+  assert.equal((await api("ann", "/api/admin/companies")).status, 200, "the Owner sees Companies");
+  assert.equal((await api("bob", "/api/admin/companies")).status, 403, "a plain manager doesn't");
   assert.equal((await api("bob", "/api/state")).body.me.serverRole, undefined);
 
   // A manager can't touch anyone who runs the server, including sending them a sign-in link.

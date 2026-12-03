@@ -359,6 +359,21 @@ function canManageServerPerson(actor, target) {
   if (!serverRank(target)) return true;
   return target.serverRole !== "owner" && serverRank(actor) >= serverRanks.sudo;
 }
+// Everything one company stored: its workspace record and its files (voicemail audio, script PDFs).
+async function deleteCompanyData(ws) {
+  const store = requestContext.getStore();
+  await requestContext.run({ ...store, ws }, async () => {
+    const state = await readState();
+    const ids = [...state.voicemails.map((item) => `voicemail-file:${item.id}`), ...new Set([...Object.keys(state.campaignSettings), ...state.leads.flatMap((lead) => lead.campaigns || [])].map((name) => `script-pdf:${name}`))];
+    for (const id of ids) await writeBlob(scopedBlob(id), null);
+    const client = await databaseClient();
+    if (client) {
+      await client.query("DELETE FROM open_dialer_state WHERE id = $1", [ws]);
+      if (ws !== legacyWorkspace) await client.query("DELETE FROM open_dialer_state WHERE id LIKE $1", [`${ws}:%`]);
+      for (const id of rowCache.keys()) if (id === ws || id.startsWith(`${ws}:`)) rowCache.delete(id);
+    } else rmSync(workspaceFile(ws), { force: true });
+  });
+}
 function updateAccounts(change) {
   return exclusive(async () => {
     const accounts = await readAccounts();
@@ -1839,6 +1854,102 @@ async function route(req, res, url) {
       if (!created) return json(res, 409, { error: "That email already has an Open Dialer account." });
       return json(res, 201, { user: publicUser(created.user), ...(await sendInvite(req, created.user, created.token, currentUser().name, company)) });
     }
+    // ---- Admin settings: every company and everyone who runs the server. Any server role; role changes need sudo. ----
+    if (url.pathname.startsWith("/api/admin/") && !serverRank(currentUser())) return json(res, 403, { error: "Only an Open Dialer admin can do that." });
+    if (url.pathname === "/api/admin/companies" && req.method === "GET") {
+      const accounts = await readAccounts();
+      const companies = [];
+      for (const ws of accounts.workspaces) {
+        const state = await requestContext.run({ ws }, readState);
+        companies.push({
+          id: ws.id, name: ws.name, createdAt: ws.createdAt || null,
+          people: accounts.users.filter((item) => item.workspace === ws.id).map((item) => publicUser(item)),
+          twilio: Boolean(state.connection), email: emailReady(state), gmail: Boolean(state.gmail), ai: Boolean(state.ai?.key || process.env.GROQ_API_KEY || process.env.OPENROUTER_API_KEY),
+        });
+      }
+      return json(res, 200, { companies });
+    }
+    const adminCompany = url.pathname.match(/^\/api\/admin\/companies\/([^/]+)$/);
+    if (adminCompany && req.method === "PATCH") {
+      const name = cleanText((await getBody(req)).name, 160);
+      if (!name) return json(res, 400, { error: "Enter the company's name." });
+      const renamed = await updateAccounts((accounts) => {
+        const ws = accounts.workspaces.find((item) => item.id === adminCompany[1]);
+        if (!ws) return false;
+        ws.name = name;
+        return true;
+      });
+      return renamed ? json(res, 200, { name }) : json(res, 404, { error: "That company doesn't exist." });
+    }
+    if (adminCompany && req.method === "DELETE") {
+      const body = await getBody(req);
+      const accounts = await readAccounts();
+      const ws = accounts.workspaces.find((item) => item.id === adminCompany[1]);
+      if (!ws) return json(res, 404, { error: "That company doesn't exist." });
+      if (String(body.name || "").trim() !== ws.name) return json(res, 400, { error: "Type the company's name exactly to delete it." });
+      if (accounts.users.some((item) => item.workspace === ws.id && item.serverRole)) return json(res, 409, { error: "Move or remove the admins in this company first." });
+      await deleteCompanyData(ws.id);
+      await updateAccounts((next) => {
+        next.workspaces = next.workspaces.filter((item) => item.id !== ws.id);
+        next.users = next.users.filter((item) => item.workspace !== ws.id);
+      });
+      return json(res, 204, {});
+    }
+    // Give, change or take away a server role. By email (any existing account) or by id.
+    if (url.pathname === "/api/admin/people" && req.method === "PATCH") {
+      const body = await getBody(req);
+      const me = currentUser();
+      const wanted = body.serverRole === null ? null : serverRanks[body.serverRole] && body.serverRole !== "owner" ? body.serverRole : undefined;
+      if (wanted === undefined) return json(res, 400, { error: "Pick Admin or Sudo admin." });
+      if (serverRank(me) < serverRanks.sudo) return json(res, 403, { error: "Only a sudo admin or the Owner can change admins." });
+      const email = cleanEmail(body.email);
+      let refused = null;
+      const result = await updateAccounts((accounts) => {
+        const user = accounts.users.find((item) => (body.id ? item.id === body.id : item.email === email));
+        if (!user) { refused = [404, "There's no Open Dialer account with that email. Invite them to a company first."]; return false; }
+        if (user.id === me.id) { refused = [400, "You can't change your own admin role."]; return false; }
+        if (!canManageServerPerson(me, user)) { refused = [403, "Nobody can change the Owner."]; return false; }
+        if (wanted) { user.serverRole = wanted; user.admin = true; } else { delete user.serverRole; delete user.admin; }
+        return { ...user };
+      });
+      if (refused) return json(res, refused[0], { error: refused[1] });
+      return json(res, 200, { user: publicUser(result) });
+    }
+    if (url.pathname === "/api/admin/people/link" && req.method === "POST") {
+      const body = await getBody(req);
+      let refused = null;
+      let token = null;
+      let company = "";
+      const result = await updateAccounts((accounts) => {
+        const user = accounts.users.find((item) => item.id === body.id);
+        if (!user) { refused = [404, "That person doesn't exist."]; return false; }
+        if (user.id === currentUser().id) { refused = [400, "Change your own password under Profile."]; return false; }
+        if (!canManageServerPerson(currentUser(), user)) { refused = [403, "This person runs the server. Ask a sudo admin or the Owner."]; return false; }
+        token = giveLink(user, user.passwordHash ? "reset" : "invite");
+        company = accounts.workspaces.find((item) => item.id === user.workspace)?.name || "your team";
+        return { ...user };
+      });
+      if (refused) return json(res, refused[0], { error: refused[1] });
+      const sent = await (result.passwordHash ? sendReset(req, result, token) : sendInvite(req, result, token, currentUser().name, company));
+      return json(res, 200, { user: publicUser(result), ...sent });
+    }
+    // The Owner hands the install to someone who has signed in at least once, and becomes a sudo admin.
+    if (url.pathname === "/api/admin/transfer" && req.method === "POST") {
+      const { id } = await getBody(req);
+      const me = currentUser();
+      if (me.serverRole !== "owner") return json(res, 403, { error: "Only the Owner can hand over ownership." });
+      let refused = null;
+      await updateAccounts((accounts) => {
+        const user = accounts.users.find((item) => item.id === id);
+        if (!user || user.id === me.id) { refused = [404, "Pick someone else to be the Owner."]; return false; }
+        if (!user.passwordHash) { refused = [400, "They need to accept their invite first."]; return false; }
+        user.serverRole = "owner";
+        user.admin = true;
+        accounts.users.find((item) => item.id === me.id).serverRole = "sudo";
+      });
+      if (refused) return json(res, refused[0], { error: refused[1] });
+      return json(res, 204, {});
+    }
     if (url.pathname === "/api/account" && req.method === "PATCH") {
       const { name, currentPassword, newPassword: next } = await getBody(req);
       const me = currentUser();
@@ -1941,7 +2052,6 @@ async function route(req, res, url) {
         workspace: { id: me.workspace, name: accounts.workspaces.find((item) => item.id === me.workspace)?.name || "Workspace" },
         team: accounts.users.filter((item) => item.workspace === me.workspace).map((item) => publicUser(item, isOwner())),
         emailReady: emailReady(state),
-        ...(serverRank(me) ? { companies: accounts.workspaces.map((ws) => ({ id: ws.id, name: ws.name, people: accounts.users.filter((item) => item.workspace === ws.id).map((item) => publicUser(item)) })) } : {}),
       });
     }
     if (url.pathname === "/api/leads" && req.method === "POST") {
