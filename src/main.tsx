@@ -28,6 +28,7 @@ import {
   Phone,
   PhoneCall,
   Pencil,
+  Globe,
   Plus,
   Search,
   ShieldCheck,
@@ -206,8 +207,7 @@ type State = {
 // Opening a company (or going back) swaps every piece of data on screen, so start the app fresh on its dashboard.
 async function switchCompany(id: string | null) {
   await api(id ? "/api/admin/open" : "/api/admin/close", { method: "POST", body: JSON.stringify(id ? { id } : {}) });
-  window.location.hash = "#home";
-  window.location.reload();
+  window.location.assign("/home");
 }
 // role is stored as "owner" (shown as Manager) so older builds can share the data; serverRole is who runs the install.
 type Member = { id: string; name: string; role: "owner" | "caller"; email?: string; pending?: boolean; serverRole?: "owner" | "sudo" | "admin"; home?: string };
@@ -229,6 +229,18 @@ const themes = [
 ] as const;
 type CallingRegion = { campaign: string; kind: "state" | "zone"; value: string };
 type SettingsArea = "general" | "account" | "admin";
+// Which pages each Settings tab can show, for reading /settings/<tab>/<page> from the address.
+const settingsPages: Record<SettingsArea, SettingsPage[]> = {
+  general: ["setup", "roadmap", "costs", "audio", "numbers", "incoming", "booking", "ai", "email", "team", "fields", "logs"],
+  account: ["setup", "roadmap", "audio", "profile", "appearance", "logs", "privacy", "about"],
+  admin: ["companies", "admins", "server"],
+};
+function settingsFromPath(me: { role: string; serverRole?: string }): { area: SettingsArea; page: SettingsPage } | null {
+  const [screen, area, page] = window.location.pathname.slice(1).split("/") as [string, SettingsArea, SettingsPage];
+  if (screen !== "settings" || !settingsPages[area]?.includes(page)) return null;
+  if ((area === "general" && me.role !== "owner") || (area === "admin" && !me.serverRole)) return null;
+  return { area, page };
+}
 type SettingsPage =
   | "audio"
   | "incoming"
@@ -244,6 +256,7 @@ type SettingsPage =
   | "costs"
   | "companies"
   | "admins"
+  | "server"
   | "setup"
   | "roadmap"
   | "appearance"
@@ -931,33 +944,42 @@ function Brand() {
   );
 }
 
-function hashParts() {
-  const [page = "", lead = ""] = window.location.hash.slice(1).split("/");
+// Screens live at real paths (/leads, /dashboard/<lead>, /settings/admin/companies). Links from before used #leads;
+// those still work and are rewritten once. Invite and reset links stay #welcome/<token>: what follows # never reaches
+// the server or a proxy's logs.
+if (window.location.hash.length > 1 && !window.location.hash.startsWith("#welcome/")) window.history.replaceState(null, "", `/${window.location.hash.slice(1)}`);
+function pathParts() {
+  const [page = "", lead = ""] = window.location.pathname.slice(1).split("/");
   return { page, lead: lead ? decodeURIComponent(lead) : null };
 }
-function screenFromHash(): Screen {
-  return (Object.keys(screenHashes) as Screen[]).find((key) => screenHashes[key] === hashParts().page) || "home";
+function welcomeFromHash() {
+  return window.location.hash.startsWith("#welcome/") ? decodeURIComponent(window.location.hash.slice("#welcome/".length)) : null;
+}
+function screenFromPath(): Screen {
+  return (Object.keys(screenHashes) as Screen[]).find((key) => screenHashes[key] === pathParts().page) || "home";
 }
 
 function App() {
-  const [screen, setScreen] = useState<Screen>(screenFromHash);
+  const [screen, setScreen] = useState<Screen>(screenFromPath);
   const [localSetup, setLocalSetup] = useState(() => { try { return localStorage.getItem("open-dialer-local-setup") === "yes"; } catch { return false; } });
   const changeLocalSetup = (local: boolean) => { setLocalSetup(local); try { localStorage.setItem("open-dialer-local-setup", local ? "yes" : "no"); } catch { /* private mode */ } };
-  const [selectedId, setSelectedId] = useState<string | null>(() => hashParts().page === "dashboard" ? hashParts().lead : null);
+  const [selectedId, setSelectedId] = useState<string | null>(() => pathParts().page === "dashboard" ? pathParts().lead : null);
   useEffect(() => {
-    const hash = `#${screenHashes[screen]}${screen === "queue" && selectedId ? `/${encodeURIComponent(selectedId)}` : ""}`;
-    if (window.location.hash === hash) return;
+    // Settings keeps its own tab and page in the path (/settings/admin/companies).
+    if (screen === "settings" && pathParts().page === "settings") return;
+    const path = `/${screenHashes[screen]}${screen === "queue" && selectedId ? `/${encodeURIComponent(selectedId)}` : ""}`;
+    if (window.location.pathname === path) return;
     // Switching leads replaces the entry so Back goes to the previous screen, not through every lead.
-    if (window.location.hash && hashParts().page !== screenHashes[screen]) window.history.pushState(null, "", hash);
-    else window.history.replaceState(null, "", hash);
+    if (window.location.pathname !== "/" && pathParts().page !== screenHashes[screen]) window.history.pushState(null, "", path);
+    else window.history.replaceState(null, "", path);
   }, [screen, selectedId]);
   useEffect(() => {
     const onBack = () => {
       // An invite or reset link opened in a tab that already has the app.
-      if (hashParts().page === "welcome") return setWelcomeToken(hashParts().lead);
-      setScreen(screenFromHash());
-      const lead = hashParts().lead;
-      if (lead) setSelectedId(lead);
+      if (welcomeFromHash()) return setWelcomeToken(welcomeFromHash());
+      setScreen(screenFromPath());
+      const lead = pathParts().lead;
+      if (lead && pathParts().page === "dashboard") setSelectedId(lead);
     };
     window.addEventListener("popstate", onBack);
     return () => window.removeEventListener("popstate", onBack);
@@ -984,11 +1006,11 @@ function App() {
   const lastStartedCall = useRef<{ leadId: string; callId: string; startedAt: number; campaign: string } | null>(null);
   const [editLead, setEditLead] = useState<Lead | null>(null);
   // Settings opens on this page when set (the Dashboard's Setup button opens Setup); the key remounts it there.
-  const [settingsPage, setSettingsPage] = useState<{ page: SettingsPage; key: number } | null>(() => hashParts().page === "settings" && hashParts().lead === "email" ? { page: "email", key: Date.now() } : null);
+  const [settingsPage, setSettingsPage] = useState<{ page: SettingsPage; key: number } | null>(null);
   const openSetup = () => { setSettingsPage({ page: "setup", key: Date.now() }); setScreen("settings"); };
   const [tourAt, setTourAt] = useState<number | null>(null);
   const [needsLogin, setNeedsLogin] = useState(false);
-  const [welcomeToken, setWelcomeToken] = useState(() => (hashParts().page === "welcome" ? hashParts().lead : null));
+  const [welcomeToken, setWelcomeToken] = useState(welcomeFromHash);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [appearance, setAppearance] = useState<Appearance>(() => { const saved = localStorage.getItem("open-dialer-theme"); return saved === "dark" || saved === "cubes" ? saved : "light"; });
 
@@ -1362,7 +1384,7 @@ function App() {
       <Welcome
         token={welcomeToken}
         onDone={() => {
-          window.history.replaceState(null, "", "#home");
+          window.history.replaceState(null, "", "/home");
           setWelcomeToken(null);
           setNeedsLogin(false);
           setScreen("home");
@@ -5866,13 +5888,12 @@ function setupSteps(state: State, localSetup: boolean): SetupStep[] {
 
 // Settings → Email: the click-by-click Google Cloud setup for Connect Gmail. Always available (open until set up),
 // so the feature is never hidden behind missing server settings.
-function GmailSetupGuide({ configured }: { configured: boolean }) {
-  const callback = `${window.location.origin}/api/gmail/callback`;
+function GmailSetupGuide({ configured, callback = `${window.location.origin}/api/gmail/callback` }: { configured: boolean; callback?: string }) {
   const link = (href: string, label: string) => <a className="settings-link" href={href} target="_blank" rel="noreferrer">{label} <ExternalLink size={12} aria-hidden="true" /></a>;
   return (
     <details className="settings-help gmail-guide" open={!configured}>
       <summary>{configured ? "How the Gmail connection was set up" : "Set up the Gmail connection (about 10 minutes, once)"}</summary>
-      <p>{configured ? "The server already has its Google settings. These steps are here for reference or to set it up again." : "The server owner does this once in Google Cloud. After that, anyone with owner access can press Connect Gmail."}</p>
+      <p>{configured ? "The server already has its Google app. These steps are here for reference or to set it up again." : "A server admin does this once in Google Cloud. After that, each company's manager can press Connect Gmail."}</p>
       <ol>
         <li><b>Open Google Cloud.</b> Go to {link("https://console.cloud.google.com/", "console.cloud.google.com")} and sign in with the Google account that will own the setup.</li>
         <li><b>Create a new project.</b> At the top left, next to the "Google Cloud" logo, click the project picker button (it shows your current project name or "Select a project"). In the window that opens, click <b>New project</b> at the top right, name it <code>Open Dialer</code>, and click <b>Create</b>. When it's ready, open the same picker again and make sure <b>Open Dialer</b> is the selected project.</li>
@@ -5890,10 +5911,7 @@ function GmailSetupGuide({ configured }: { configured: boolean }) {
         <li><b>Add yourself as a test user.</b> Still in Google Auth Platform (to get back: <b>APIs &amp; Services</b> → <b>OAuth consent screen</b>, or search "Google Auth Platform"), open <b>Audience</b> in the left menu. Leave the app in <b>Testing</b> (don't click Publish app). Scroll to <b>Test users</b>, click <b>+ Add users</b>, type the exact Gmail address you'll connect, and click <b>Save</b>. Skip this and Google shows "Access blocked: Open Dialer has not completed the Google verification process" (Error 403: access_denied).</li>
         <li><b>Create the OAuth client.</b> In the left menu open <b>Clients</b> → <b>Create client</b>. Application type: <b>Web application</b>. Name: <code>Open Dialer</code>. Under <b>Authorized redirect URIs</b> click <b>Add URI</b> and paste exactly <code>{callback}</code>. Click <b>Create</b>.</li>
         <li><b>Copy the keys.</b> Google shows a <b>Client ID</b> and <b>Client secret</b>. Copy both now (or download the JSON); the secret may only be shown once.</li>
-        <li><b>Give them to Open Dialer.</b> Add these lines to the <code>.env</code> file in the Open Dialer folder (or the server's environment settings when hosted):
-          <pre>{`GMAIL_CLIENT_ID=your client ID\nGMAIL_CLIENT_SECRET=your client secret\nGMAIL_REDIRECT_URI=${callback}`}</pre>
-        </li>
-        <li><b>Restart Open Dialer</b> so it reads the new settings, then come back here and press <b>Connect Gmail</b>.</li>
+        <li><b>Give them to Open Dialer.</b> A server admin pastes both into <b>Settings → Admin → Server → Gmail app</b> and saves. No restart needed. Then press <b>Connect Gmail</b> in Settings → Email.</li>
         <li><b>Allow access.</b> Pick the Gmail account you added as a test user. Google warns "Google hasn't verified this app": click <b>Continue</b>. Tick both permissions (send email, and read email so replies reach Unibox) and click <b>Continue</b>. You land back here with the Gmail tab marked <b>Connected</b>, and the email window's From line becomes a dropdown of your Gmail send-as addresses.</li>
       </ol>
       <p><b>"Access blocked" or Error 403?</b> The Gmail address isn't in <b>Audience → Test users</b> yet (or was added a moment ago: wait a minute and press Connect Gmail again).</p>
@@ -6212,8 +6230,16 @@ function Settings({
   const [answerOn, setAnswerOn] = useState<"browser" | "voip" | "sim">(usesAppPhone(connection) ? "browser" : connection!.bridgeNumber!.startsWith("sip:") ? "voip" : "sim");
   const [bridgeNumber, setBridgeNumber] = useState(usesAppPhone(connection) ? "" : (connection?.bridgeNumber || "").replace(/^sip:/i, ""));
   const owner = me.role === "owner";
-  const [area, setArea] = useState<SettingsArea>(initialPage === "companies" || initialPage === "admins" ? "admin" : owner ? "general" : "account");
-  const [page, setPage] = useState<SettingsPage>(initialPage || (owner ? "numbers" : "profile"));
+  const fromPath = initialPage ? null : settingsFromPath(me);
+  const [area, setArea] = useState<SettingsArea>(fromPath?.area || (initialPage && settingsPages.admin.includes(initialPage) ? "admin" : owner ? "general" : "account"));
+  const [page, setPage] = useState<SettingsPage>(fromPath?.page || initialPage || (owner ? "numbers" : "profile"));
+  useEffect(() => {
+    const path = `/settings/${area}/${page}`;
+    if (window.location.pathname === path) return;
+    // Arriving from another screen adds a history entry; moving between settings pages replaces it.
+    if (pathParts().page === "settings") window.history.replaceState(null, "", path);
+    else window.history.pushState(null, "", path);
+  }, [area, page]);
   const validate = async (event: FormEvent) => {
     event.preventDefault();
     setBusy(true);
@@ -6304,7 +6330,7 @@ function Settings({
       { title: "Account", items: [...(owner ? [] : [{ id: "audio" as const, label: "Audio", icon: Volume2 }]), { id: "profile", label: "Profile", icon: UserRound }, { id: "appearance", label: "Appearance", icon: appearance === "dark" ? Moon : Sun }, ...(owner ? [] : [{ id: "logs" as const, label: "Logs", icon: ClipboardList }]), { id: "privacy", label: "Privacy", icon: ShieldCheck }, { id: "about", label: "About", icon: BadgeCheck }] },
     ],
     // Only for people who run this server (any server role), whatever their role in their own company.
-    admin: [{ title: "Admin", items: [{ id: "companies", label: "Companies", icon: Building2 }, { id: "admins", label: "Admins", icon: ShieldCheck }] }],
+    admin: [{ title: "Admin", items: [{ id: "companies", label: "Companies", icon: Building2 }, { id: "admins", label: "Admins", icon: ShieldCheck }, { id: "server", label: "Server", icon: Globe }] }],
   };
   const areas: SettingsArea[] = [...(owner ? ["general" as const] : []), "account", ...(me.serverRole ? ["admin" as const] : [])];
   return (
@@ -7021,6 +7047,7 @@ function SettingsPanel({
   if (page === "email") return <EmailSettings email={fullState.email} gmail={fullState.gmail} gmailConfigured={Boolean(fullState.gmailConfigured)} onRefresh={onRefresh} onNotice={onNotice} />;
   if (page === "team") return <TeamSettings me={me} workspace={workspace} team={team} emailReady={emailReady} onRefresh={onRefresh} onNotice={onNotice} />;
   if (page === "companies") return <CompaniesSettings me={me} workspace={workspace} emailReady={emailReady} onNotice={onNotice} />;
+  if (page === "server") return <ServerSettings onNotice={onNotice} />;
   if (page === "admins") return <AdminsSettings me={me} onRefresh={onRefresh} onNotice={onNotice} />;
   if (page === "fields") {
     return (
@@ -7404,6 +7431,79 @@ function AdminsSettings({ me, onRefresh, onNotice }: { me: Member; onRefresh: ()
           </div>
         </form>
       )}
+    </section>
+  );
+}
+
+// Settings that belong to the whole server, not one company: the address people reach it at, and the Google app
+// every company uses to connect Gmail. Saved here; values in .env are only the fallback.
+type ServerInfo = { publicUrl: string; publicUrlEnv: string; gmail: { clientId: string; saved: boolean; secretHint: string; env: boolean }; redirect: string };
+function ServerSettings({ onNotice }: { onNotice: (message: string) => void }) {
+  const [info, setInfo] = useState<ServerInfo | null>(null);
+  const [address, setAddress] = useState("");
+  const [clientId, setClientId] = useState("");
+  const [secret, setSecret] = useState("");
+  const [replacing, setReplacing] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const load = () => api<ServerInfo>("/api/admin/server").then((next) => { setInfo(next); setAddress(next.publicUrl); setClientId(next.gmail.clientId); setSecret(""); setReplacing(false); }).catch((error) => onNotice(error instanceof Error ? error.message : "Couldn't load the server settings."));
+  useEffect(() => { void load(); }, []);
+  const run = async (work: () => Promise<unknown>, done: string) => {
+    setBusy(true);
+    try { await work(); await load(); onNotice(done); } catch (error) { onNotice(error instanceof Error ? error.message : "That didn't work."); } finally { setBusy(false); }
+  };
+  if (!info) return <section className="settings-panel admin-page"><p className="field-hint">Loading server settings…</p></section>;
+  const askSecret = !info.gmail.saved || replacing;
+  return (
+    <section className="settings-panel admin-page">
+      <span className="panel-kicker">Admin</span>
+      <header className="admin-page__head">
+        <div>
+          <h2>Server</h2>
+          <p>Settings for this whole Open Dialer, shared by every company. Changes apply right away, no restart.</p>
+        </div>
+      </header>
+
+      <form className="admin-add server-block" onSubmit={(event) => { event.preventDefault(); void run(() => api("/api/admin/server/url", { method: "PUT", body: JSON.stringify({ publicUrl: address }) }), address.trim() ? "Public address saved. Twilio's incoming addresses update within a minute." : "Public address cleared."); }}>
+        <h3>Public address</h3>
+        <p className="field-hint">The web address people and Twilio use to reach this server. Sign-in links, incoming calls and Gmail all use it.</p>
+        <div className="server-block__row">
+          <input type="url" value={address} onChange={(event) => setAddress(event.target.value)} placeholder={info.publicUrlEnv || "https://dialer.example.com"} aria-label="Public address" spellCheck={false} />
+          <button className="primary-button" type="submit" disabled={busy || address.trim().replace(/\/+$/, "") === info.publicUrl}>Save</button>
+        </div>
+        {!info.publicUrl && <p className="field-hint">{info.publicUrlEnv ? <>Using <code>{info.publicUrlEnv}</code> from the server's .env file until you save one here.</> : "Not set. Links use the address in your browser, which only works on this computer."}</p>}
+      </form>
+
+      <form className="admin-add server-block" onSubmit={(event) => { event.preventDefault(); void run(() => api("/api/admin/server/gmail", { method: "PUT", body: JSON.stringify({ clientId, secret }) }), "Google app saved. Companies can connect Gmail now."); }}>
+        <div className="server-block__title">
+          <h3>Gmail app</h3>
+          <span className={`status status--${info.gmail.saved || info.gmail.env ? "good" : "quiet"}`}>{info.gmail.saved ? "Saved" : info.gmail.env ? "From .env" : "Not set up"}</span>
+        </div>
+        <p className="field-hint">One Google app for the whole server. Each company then presses Connect Gmail in Settings → Email to link its own inbox.</p>
+        <label className="server-block__field">Redirect address<span className="field-hint">Paste this into Google Cloud under Authorized redirect URIs.</span>
+          <span className="server-block__row">
+            <input value={info.redirect} readOnly aria-label="Redirect address" onFocus={(event) => event.currentTarget.select()} />
+            <button type="button" className="quiet-button" onClick={() => void navigator.clipboard.writeText(info.redirect).then(() => setCopied(true))}>{copied ? "Copied" : "Copy"}</button>
+          </span>
+        </label>
+        <label className="server-block__field">Client ID<input value={clientId} onChange={(event) => setClientId(event.target.value)} placeholder="1234567890-abc.apps.googleusercontent.com" autoComplete="off" spellCheck={false} required /></label>
+        {askSecret ? (
+          <label className="server-block__field">Client secret<input type="password" value={secret} onChange={(event) => setSecret(event.target.value)} placeholder="GOCSPX-…" autoComplete="off" required={!info.gmail.saved} /></label>
+        ) : (
+          <div className="server-block__field"><span>Client secret</span><span className="server-block__saved">Saved, ends in {info.gmail.secretHint}<button type="button" className="text-link" onClick={() => setReplacing(true)}>Replace</button></span></div>
+        )}
+        <div className="admin-add__actions">
+          <button className="primary-button" type="submit" disabled={busy || !clientId.trim() || (askSecret && !secret.trim() && !info.gmail.saved) || (clientId.trim() === info.gmail.clientId && !secret.trim())}>Save Google app</button>
+          {info.gmail.saved && <button type="button" className="quiet-button" disabled={busy} onClick={() => { if (window.confirm(`Remove the saved Google app?${info.gmail.env ? " The one in .env takes over." : " Companies can't connect Gmail until a new one is added, and connected inboxes stop working."}`)) void run(() => api("/api/admin/server/gmail", { method: "DELETE" }), "Google app removed."); }}>Remove</button>}
+          {replacing && <button type="button" className="text-link" onClick={() => { setReplacing(false); setSecret(""); }}>Keep the saved secret</button>}
+        </div>
+        <GmailSetupGuide configured={info.gmail.saved || info.gmail.env} callback={info.redirect} />
+      </form>
+
+      <div className="admin-add server-block is-locked" aria-disabled="true">
+        <div className="server-block__title"><h3>Outlook app</h3><span className="status status--quiet">Soon</span></div>
+        <p className="field-hint">Connecting Outlook and Microsoft 365 inboxes is planned. It will be set up here, the same way as Gmail.</p>
+      </div>
     </section>
   );
 }

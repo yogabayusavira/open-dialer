@@ -415,11 +415,33 @@ function userForLink(accounts, token) {
   const hash = tokenHash(token);
   return accounts.users.find((item) => item.link && item.link.expiresAt > Date.now() && safeEqual(item.link.hash, hash)) || null;
 }
+// Server-wide settings saved in Admin settings → Server (one record, "server"); .env values are the fallback.
+// Kept in memory because addresses are needed on every request; reloaded after a save and every minute.
+// shortcut: another server instance sees a change within a minute, fine for one self-hosted install.
+let serverSettings = {};
+async function loadServerSettings() {
+  serverSettings = (await readBlob("server")) || {};
+}
+function publicUrl() {
+  return String(serverSettings.publicUrl || process.env.OPEN_DIALER_PUBLIC_URL || "").trim().replace(/\/$/, "");
+}
+// The Google app used to connect Gmail: the one saved here, else the one in .env. Null when neither is complete.
+function gmailClient() {
+  const saved = serverSettings.gmail;
+  if (saved?.clientId && saved.secret) return { id: saved.clientId, secret: unseal(saved.secret), saved: true };
+  if (process.env.GMAIL_CLIENT_ID && process.env.GMAIL_CLIENT_SECRET) return { id: process.env.GMAIL_CLIENT_ID, secret: process.env.GMAIL_CLIENT_SECRET, saved: false };
+  return null;
+}
+// Where Google sends people back to: the public address, else .env's GMAIL_REDIRECT_URI, else this browser's address.
+function gmailRedirect(req) {
+  if (serverSettings.publicUrl) return `${publicUrl()}/api/gmail/callback`;
+  return process.env.GMAIL_REDIRECT_URI || `${publicUrl() || publicOrigin(req)}/api/gmail/callback`;
+}
 // Links in emails use the configured public address, never the request's Host header.
 function appUrl(req) {
-  const configured = process.env.OPEN_DIALER_PUBLIC_URL?.trim().replace(/\/$/, "");
+  const configured = publicUrl();
   if (configured) return configured;
-  if (process.env.NODE_ENV === "production") throw new Error("Set OPEN_DIALER_PUBLIC_URL so sign-in links point at this app.");
+  if (process.env.NODE_ENV === "production") throw new Error("Set the public address in Admin settings → Server so sign-in links point at this app.");
   return `http://${req.headers.host}`;
 }
 // What's switched on in Settings → Features & costs. Anything not saved yet keeps its default.
@@ -585,7 +607,7 @@ function safeState(state) {
   const envFallback = Boolean(process.env.RESEND_API_KEY && process.env.RESEND_FROM_EMAIL);
   const effectiveFrom = emailKey && email.from ? email.from : envFallback ? process.env.RESEND_FROM_EMAIL : "";
   const gmail = state.gmail ? { address: state.gmail.address, aliases: state.gmail.aliases, from: state.gmail.from } : null;
-  return { ...state, gmail, gmailConfigured: Boolean(process.env.GMAIL_CLIENT_ID && process.env.GMAIL_CLIENT_SECRET && process.env.GMAIL_REDIRECT_URI), connection: state.connection ? connection : null, ai: { ...ai, ready: Boolean(key || process.env.GROQ_API_KEY || process.env.OPENROUTER_API_KEY) }, email: { ...email, saved: Boolean(emailKey), envFallback, effectiveFrom } };
+  return { ...state, gmail, gmailConfigured: Boolean(gmailClient()), connection: state.connection ? connection : null, ai: { ...ai, ready: Boolean(key || process.env.GROQ_API_KEY || process.env.OPENROUTER_API_KEY) }, email: { ...email, saved: Boolean(emailKey), envFallback, effectiveFrom } };
 }
 function activity(state, action, detail, leadId) {
   state.activity.unshift({
@@ -821,7 +843,7 @@ function unseal(connection) {
   ]).toString("utf8");
 }
 function publicOrigin(req) {
-  const configured = process.env.OPEN_DIALER_PUBLIC_URL?.trim().replace(/\/$/, "");
+  const configured = publicUrl();
   if (configured) return configured;
   const protocol = req.headers["x-forwarded-proto"] === "https" ? "https" : "http";
   return `${protocol}://${req.headers.host}`;
@@ -935,7 +957,8 @@ async function syncIncomingRouting(req, state, force = false) {
   incomingRoutingErrors.delete(currentWorkspace());
 }
 async function refreshIncomingRouting() {
-  const origin = process.env.OPEN_DIALER_PUBLIC_URL?.trim();
+  await loadServerSettings();
+  const origin = publicUrl();
   if (!origin) return;
   const accounts = await readAccounts();
   for (const { id: ws } of accounts.workspaces) {
@@ -1075,8 +1098,9 @@ async function gmailRequest(path, token, options = {}) {
   return data;
 }
 async function gmailToken(refreshToken) {
-  if (!process.env.GMAIL_CLIENT_ID || !process.env.GMAIL_CLIENT_SECRET) throw new Error("Gmail is not configured on this server.");
-  const response = await fetch("https://oauth2.googleapis.com/token", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ client_id: process.env.GMAIL_CLIENT_ID, client_secret: process.env.GMAIL_CLIENT_SECRET, refresh_token: unseal(refreshToken), grant_type: "refresh_token" }) });
+  const client = gmailClient();
+  if (!client) throw new Error("Gmail is not configured on this server.");
+  const response = await fetch("https://oauth2.googleapis.com/token", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ client_id: client.id, client_secret: client.secret, refresh_token: unseal(refreshToken), grant_type: "refresh_token" }) });
   const data = await response.json().catch(() => ({}));
   if (!response.ok || !data.access_token) throw new Error("Gmail connection expired. Reconnect it in Settings → Email.");
   return data.access_token;
@@ -1890,6 +1914,51 @@ async function route(req, res, url) {
     }
     if (url.pathname === "/api/admin/close" && req.method === "POST") {
       setOpenedCompany(res, currentUser(), null);
+      return json(res, 204, {});
+    }
+    if (url.pathname === "/api/admin/server" && req.method === "GET") {
+      const gmail = serverSettings.gmail;
+      return json(res, 200, {
+        publicUrl: serverSettings.publicUrl || "",
+        publicUrlEnv: process.env.OPEN_DIALER_PUBLIC_URL?.trim() || "",
+        gmail: { clientId: gmail?.clientId || "", saved: Boolean(gmail?.secret), secretHint: gmail?.hint || "", env: Boolean(process.env.GMAIL_CLIENT_ID && process.env.GMAIL_CLIENT_SECRET) },
+        redirect: gmailRedirect(req),
+      });
+    }
+    if (url.pathname === "/api/admin/server/url" && req.method === "PUT") {
+      const raw = String((await getBody(req)).publicUrl || "").trim().replace(/\/+$/, "");
+      if (raw) {
+        let parsed;
+        try { parsed = new URL(raw); } catch { return json(res, 400, { error: "Enter a full address, like https://dialer.example.com" }); }
+        const local = ["localhost", "127.0.0.1", "[::1]"].includes(parsed.hostname);
+        if (parsed.protocol !== "https:" && !(local && parsed.protocol === "http:")) return json(res, 400, { error: "Use an https:// address (http:// only works for localhost)." });
+        if (parsed.pathname !== "/" || parsed.search || parsed.hash || parsed.username) return json(res, 400, { error: "Use just the address, without a path, like https://dialer.example.com" });
+      }
+      const next = { ...((await readBlob("server")) || {}), publicUrl: raw ? new URL(raw).origin : "" };
+      await writeBlob("server", next);
+      await loadServerSettings();
+      // Twilio's incoming addresses follow the public address; update them once this request lets go of the data.
+      setImmediate(() => void refreshIncomingRouting().catch((error) => console.error(`[open-dialer] Incoming routing: ${error.message}`)));
+      return json(res, 200, { publicUrl: serverSettings.publicUrl });
+    }
+    if (url.pathname === "/api/admin/server/gmail" && req.method === "PUT") {
+      const body = await getBody(req);
+      const clientId = cleanText(body.clientId, 300);
+      const secret = String(body.secret || "").trim();
+      const stored = (await readBlob("server")) || {};
+      if (!/^[\w.-]+\.apps\.googleusercontent\.com$/.test(clientId)) return json(res, 400, { error: "The Client ID ends in .apps.googleusercontent.com. Copy it from Google Cloud → Clients." });
+      if (!secret && !stored.gmail?.secret) return json(res, 400, { error: "Paste the Client secret too." });
+      if (secret.length > 300) return json(res, 400, { error: "That Client secret is too long." });
+      stored.gmail = { clientId, ...(secret ? { secret: seal(secret), hint: secret.slice(-4) } : { secret: stored.gmail.secret, hint: stored.gmail.hint }) };
+      await writeBlob("server", stored);
+      await loadServerSettings();
+      return json(res, 200, { clientId, saved: true, secretHint: stored.gmail.hint });
+    }
+    if (url.pathname === "/api/admin/server/gmail" && req.method === "DELETE") {
+      const stored = (await readBlob("server")) || {};
+      delete stored.gmail;
+      await writeBlob("server", stored);
+      await loadServerSettings();
       return json(res, 204, {});
     }
     if (url.pathname === "/api/admin/companies" && req.method === "GET") {
@@ -2750,16 +2819,17 @@ async function route(req, res, url) {
       return json(res, 200, next);
     }
     if (url.pathname === "/api/gmail/start" && req.method === "POST") {
-      const clientId = process.env.GMAIL_CLIENT_ID;
-      const redirect = process.env.GMAIL_REDIRECT_URI;
-      if (!clientId || !process.env.GMAIL_CLIENT_SECRET || !redirect) return json(res, 409, { error: "Gmail is not configured on this server. Set up the Google OAuth application first." });
+      const client = gmailClient();
+      if (!client) return json(res, 409, { error: "Gmail isn't set up on this server yet. A server admin adds the Google app in Admin settings → Server." });
+      const clientId = client.id;
+      const redirect = gmailRedirect(req);
       const callback = new URL(redirect);
-      if (callback.pathname !== "/api/gmail/callback" || callback.search || callback.hash || (callback.protocol !== "https:" && !(callback.protocol === "http:" && ["localhost", "127.0.0.1"].includes(callback.hostname)))) return json(res, 400, { error: "GMAIL_REDIRECT_URI must be an HTTPS callback or a localhost callback ending in /api/gmail/callback." });
+      if (callback.pathname !== "/api/gmail/callback" || callback.search || callback.hash || (callback.protocol !== "https:" && !(callback.protocol === "http:" && ["localhost", "127.0.0.1"].includes(callback.hostname)))) return json(res, 400, { error: "Gmail needs an HTTPS public address (or localhost). Set it in Admin settings → Server." });
       if (callback.host.toLowerCase() !== String(req.headers.host || "").toLowerCase()) return json(res, 400, { error: `Open Open Dialer at ${callback.origin} to connect Gmail.` });
       const state = randomBytes(32).toString("base64url");
       const verifier = randomBytes(32).toString("base64url");
       for (const [key, value] of gmailAuthorizations) if (value.expires < Date.now()) gmailAuthorizations.delete(key);
-      gmailAuthorizations.set(state, { user: currentUser().id, ws: currentWorkspace(), version: currentUser().sessionVersion || 0, verifier, expires: Date.now() + 10 * 60_000 });
+      gmailAuthorizations.set(state, { user: currentUser().id, ws: currentWorkspace(), version: currentUser().sessionVersion || 0, verifier, redirect, expires: Date.now() + 10 * 60_000 });
       res.setHeader("set-cookie", `gmail_oauth=${state}; HttpOnly; SameSite=Lax; Path=/api/gmail/callback; Max-Age=600${callback.protocol === "https:" ? "; Secure" : ""}`);
       const auth = new URL("https://accounts.google.com/o/oauth2/v2/auth");
       auth.search = new URLSearchParams({ client_id: clientId, redirect_uri: redirect, response_type: "code", scope: "https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/gmail.readonly", access_type: "offline", prompt: "consent", state, code_challenge: createHash("sha256").update(verifier).digest("base64url"), code_challenge_method: "S256" }).toString();
@@ -2772,7 +2842,9 @@ async function route(req, res, url) {
       res.setHeader("set-cookie", "gmail_oauth=; HttpOnly; SameSite=Lax; Path=/api/gmail/callback; Max-Age=0");
       if (!pending || pending.expires < Date.now() || pending.user !== currentUser().id || pending.ws !== currentWorkspace() || !safeEqual(cookies(req).gmail_oauth || "", stateKey)) return json(res, 400, { error: "Gmail connection expired. Start again in Settings → Email." });
       if (url.searchParams.get("error") || !url.searchParams.get("code")) return json(res, 400, { error: "Google authorization was cancelled. Return to Settings → Email to try again." });
-      const response = await fetch("https://oauth2.googleapis.com/token", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ code: url.searchParams.get("code"), client_id: process.env.GMAIL_CLIENT_ID, client_secret: process.env.GMAIL_CLIENT_SECRET, redirect_uri: process.env.GMAIL_REDIRECT_URI, code_verifier: pending.verifier, grant_type: "authorization_code" }) });
+      const client = gmailClient();
+      if (!client) return json(res, 409, { error: "Gmail isn't set up on this server anymore. Ask a server admin." });
+      const response = await fetch("https://oauth2.googleapis.com/token", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ code: url.searchParams.get("code"), client_id: client.id, client_secret: client.secret, redirect_uri: pending.redirect, code_verifier: pending.verifier, grant_type: "authorization_code" }) });
       const tokens = await response.json().catch(() => ({}));
       if (!response.ok || !tokens.access_token || !tokens.refresh_token) return json(res, 400, { error: "Google did not provide offline access. Return to Settings → Email and try connecting again." });
       const granted = String(tokens.scope || "").split(/\s+/);
@@ -2784,7 +2856,7 @@ async function route(req, res, url) {
       if (!address || !aliases.length) return json(res, 400, { error: "Google did not return a usable sending address." });
       await updateState((fresh) => { fresh.gmail = { address, aliases, from: aliases.find((item) => item.default)?.email || address, token: seal(tokens.refresh_token) }; activity(fresh, "Gmail connected", address); });
       res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer" });
-      return res.end('<!doctype html><html><head><meta name="referrer" content="no-referrer"><title>Gmail connected</title></head><body><p>Gmail connected. <a href="/#settings/email">Return to Open Dialer</a>.</p><script>location.replace("/#settings/email")</script></body></html>');
+      return res.end('<!doctype html><html><head><meta name="referrer" content="no-referrer"><title>Gmail connected</title></head><body><p>Gmail connected. <a href="/settings/general/email">Return to Open Dialer</a>.</p><script>location.replace("/settings/general/email")</script></body></html>');
     }
     if (url.pathname === "/api/gmail/sender" && req.method === "POST") {
       const body = await getBody(req);
@@ -2944,7 +3016,7 @@ async function route(req, res, url) {
     if (url.pathname === "/api/twilio/incoming-setup" && req.method === "POST") {
       const state = await readState();
       if (!state.connection?.selectedNumberSid) return json(res, 409, { error: "Connect Twilio and select a number first." });
-      if (!process.env.OPEN_DIALER_PUBLIC_URL?.trim()) return json(res, 409, { error: "Set a public HTTPS address before enabling automatic routing." });
+      if (!publicUrl()) return json(res, 409, { error: "Set a public HTTPS address in Admin settings → Server before enabling automatic routing." });
       try { await syncIncomingRouting(req, state, true); }
       catch (error) { incomingRoutingErrors.set(currentWorkspace(), error.message); throw error; }
       return json(res, 200, { message: "Incoming calls and texts are connected." });

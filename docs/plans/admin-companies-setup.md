@@ -189,7 +189,7 @@ Every other variable keeps working as a fallback; `.env.example` comments say "o
    ownership. Tests: add/rename/delete company, delete refused when it holds an admin, data really gone after delete.
 3. **Opening a company** (built 2026-12-03; cookie is tied to the person and lasts 12 hours, `me.home` tells the client its own company): cookie, request setup, `acting` in state, top line + Back, Open button. Tests: admin sees
    other company's leads only while open; caller/manager can't use the cookie; cookie dies when role removed.
-4. **Server page**: Gmail app + public address in the app, env fallback, redirect display, routing refresh. Tests:
+4. **Server page** (built 2026-12-03, together with real paths: the app moved from #screen to /screen and /settings/<tab>/<page>; old # links are rewritten, invite links stay #welcome/<token> so the token never reaches the server): Gmail app + public address in the app, env fallback, redirect display, routing refresh. Tests:
    saved client used over env; secret never returned to the client; bad URL refused.
 5. **Setup wizard**: `setupSeen`, wizard screens reusing existing forms, Run setup again. Check in a demo install
    (fresh) and in a migrated copy of an existing install (wizard must not appear).
