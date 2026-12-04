@@ -145,6 +145,10 @@ Use 4px only inside a tight component, 8–16px inside a control group, 24–32p
 
 The workspace is tonal, not card-heavy. Standard surfaces use a border and adjacent tonal contrast. Only protected overlays such as dialogs use the single dialog shadow (`0 18px 50px rgb(0 0 0 / 28%)`).
 
+## Readable surfaces
+
+Keep page titles, instructions, summaries, and other content on a contrasting surface so they remain legible against every theme and background. Group related copy with its controls rather than repeating a workspace eyebrow on each page. Liquid Glass is an optional appearance treatment: preserve readable contrast and focus states, honor reduced transparency, and keep each theme recognizable when it is enabled or disabled.
+
 ## Shapes
 
 Controls have gently rounded 8px corners; panels use 12px corners; pills are only for compact status, tags, or segmented controls. Do not invent a new radius for a new screen.

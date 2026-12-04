@@ -1191,7 +1191,7 @@ async function runAutomation(item, leadId, ctx, from) {
   const waits = [];
   let emailThread = ctx.emailThread || "", emailSentAt = ctx.emailSentAt || "";
   const emailThreads = Array.isArray(ctx.emailThreads) ? [...ctx.emailThreads] : emailThread ? [{ thread: emailThread, at: emailSentAt }] : [];
-  const blocked = lead.dnc || state.dncNumbers.includes(phoneKey(lead.phone));
+  const blocked = lead.testOnly || lead.dnc || state.dncNumbers.includes(phoneKey(lead.phone));
   const { nodes, edges } = flowGraph(item);
   const after = (id, port = "out") => edges.filter((edge) => edge.from === id && edge.port === port).map((edge) => edge.to);
   const queue = Array.isArray(from) ? [...from] : typeof from === "number" ? [`s${from}`] : after("trigger");
@@ -1664,7 +1664,7 @@ async function route(req, res, url) {
       requestContext.getStore().ws = ws;
       const state = await readState();
       const lead = state.leads.find((item) => item.id === leadId);
-      if (!lead || lead.dnc)
+      if (!lead || lead.dnc || lead.testOnly)
         return twiml(res, "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Hangup/></Response>");
       return twiml(res, `<?xml version="1.0" encoding="UTF-8"?><Response><Dial callerId="${escapeXml(state.connection?.selectedNumber || "")}"><Number${lead.extension ? ` sendDigits="wwww${extensionDigits(lead.extension)}"` : ""}>${escapeXml(lead.phone)}</Number></Dial></Response>`);
     }
@@ -1780,7 +1780,7 @@ async function route(req, res, url) {
       requestContext.getStore().ws = ws;
       const state = await readState();
       const lead = state.leads.find((item) => item.id === params.leadId);
-      if (!lead || lead.dnc) return twiml(res, hangup);
+      if (!lead || lead.dnc || lead.testOnly) return twiml(res, hangup);
       const transcribe = transcribeFor(state, lead);
       await updateState((fresh) => {
         if (fresh.calls.some((item) => item.sid === params.CallSid)) return false;
@@ -2170,6 +2170,33 @@ async function route(req, res, url) {
         acting: isActing() ? { id: currentWorkspace(), home: accounts.workspaces.find((item) => item.id === me.workspace)?.name || "your company" } : null,
         emailReady: emailReady(state),
       });
+    }
+    if (url.pathname === "/api/analytics/call-cost" && req.method === "GET") {
+      if (!isOwner()) return json(res, 403, { error: "Only the workspace owner can view Twilio charges." });
+      const since = Date.parse(url.searchParams.get("since") || "");
+      if (!Number.isFinite(since) || since > Date.now() || since < Date.now() - 33 * 86400000) return json(res, 400, { error: "Choose a valid analytics date range." });
+      const state = await readState();
+      if (!state.connection) return json(res, 409, { error: "Connect Twilio in Settings first." });
+      const campaign = (url.searchParams.get("campaign") || "").slice(0, 80);
+      const leadIds = campaign ? new Set(state.leads.filter((lead) => lead.campaigns?.includes(campaign)).map((lead) => lead.id)) : null;
+      const calls = state.calls.filter((call) => call.direction !== "incoming" && call.outcome !== "In progress" && Date.parse(call.at) >= since && Date.parse(call.at) <= Date.now() && (!leadIds || leadIds.has(call.leadId)));
+      const ids = [...new Set(calls.flatMap((call) => [call.sid, call.leadLegSid]).filter((sid) => /^CA[0-9a-f]{32}$/i.test(sid || "")))];
+      const selected = ids.slice(0, 100);
+      const prices = [];
+      let cursor = 0;
+      await Promise.all(Array.from({ length: Math.min(6, selected.length) }, async () => {
+        while (cursor < selected.length) {
+          const sid = selected[cursor++];
+          try {
+            const item = await twilioGet(state.connection, `https://api.twilio.com/2010-04-01/Accounts/${state.connection.accountSid}/Calls/${sid}.json`);
+            const amount = item.price === null || item.price === undefined || item.price === "" ? null : Number(item.price);
+            prices.push(amount !== null && Number.isFinite(amount) && /^[A-Z]{3}$/.test(item.price_unit || "") ? { amount: Math.abs(amount), currency: item.price_unit } : null);
+          } catch { prices.push(null); }
+        }
+      }));
+      const totals = {};
+      for (const item of prices) if (item) totals[item.currency] = (totals[item.currency] || 0) + item.amount;
+      return json(res, 200, { totals, checked: selected.length, missing: prices.filter((item) => !item).length, remaining: ids.length - selected.length, withoutIds: calls.filter((call) => !call.sid && !call.leadLegSid).length });
     }
     if (url.pathname === "/api/leads" && req.method === "POST") {
       const body = await getBody(req);
@@ -2924,6 +2951,7 @@ async function route(req, res, url) {
       const message = (state.messages || []).find((item) => item.sid === body.messageSid);
       const lead = message?.leadId ? findLead(state, message.leadId) : null;
       if (!message || (message.leadId ? !lead : !isOwner())) return json(res, 404, { error: "Conversation not found." });
+      if (lead?.testOnly) return json(res, 403, { error: "This test lead cannot receive messages." });
       if (message.channel === "email") {
         if (!lead || lead.dnc || state.dncNumbers.includes(phoneKey(lead.phone))) return json(res, 403, { error: "This lead is on the do-not-call list." });
         const text = typeof body.text === "string" ? body.text.trim() : "";
@@ -2954,6 +2982,7 @@ async function route(req, res, url) {
       const state = await readState();
       const lead = findLead(state, String(body.leadId || ""));
       if (!lead) return json(res, 404, { error: "Lead not found." });
+      if (lead.testOnly) return json(res, 403, { error: "This test lead cannot receive messages." });
       if (lead.dnc || state.dncNumbers.includes(phoneKey(lead.phone))) return json(res, 403, { error: "This lead is on the do-not-call list." });
       const text = typeof body.text === "string" ? body.text.trim() : "";
       if (!text || text.length > 1600) return json(res, 400, { error: "Enter a message of up to 1,600 characters." });
@@ -3072,6 +3101,7 @@ async function route(req, res, url) {
       const state = await readState();
       const lead = findLead(state, leadId);
       if (!lead) return json(res, 404, { error: "Lead not found." });
+      if (lead.testOnly) return json(res, 409, { error: "This test lead cannot be called." });
       if (lead.dnc) return json(res, 409, { error: "This contact is suppressed and cannot be called." });
       if (!state.connection?.selectedNumber) return json(res, 409, { error: "Connect Twilio and pick an outbound number in Settings first." });
       // The call record is created when Twilio actually starts the call (voice/client), so a blocked
@@ -3084,6 +3114,7 @@ async function route(req, res, url) {
       const state = await readState();
       const lead = findLead(state, leadId);
       if (!lead) return json(res, 404, { error: "Lead not found." });
+      if (lead.testOnly) return json(res, 409, { error: "This test lead cannot be called." });
       if (lead.dnc) return json(res, 409, { error: "This contact is suppressed and cannot be called." });
       if (!state.connection?.bridgeNumber || state.connection.bridgeNumber === "browser")
         return json(res, 409, { error: "This workspace takes calls in the app. Reload the page and press Call again." });
