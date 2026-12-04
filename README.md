@@ -9,7 +9,7 @@
 
 **A self-hosted, open-source calling CRM for sales teams.**
 
-[![Latest release](https://shieldcn.dev/badge/Release-1.1.0-f59e0b.svg?mode=dark)](https://github.com/yogabayusavira/open-dialer/releases/latest)
+[![Latest release](https://shieldcn.dev/badge/Release-1.2.0-f59e0b.svg?mode=dark)](https://github.com/yogabayusavira/open-dialer/releases/latest)
 [![Installer build](https://shieldcn.dev/github/ci/yogabayusavira/open-dialer.svg?workflow=installer.yml&mode=dark)](https://github.com/yogabayusavira/open-dialer/actions/workflows/installer.yml)
 [![License](https://shieldcn.dev/github/license/yogabayusavira/open-dialer.svg?mode=dark)](NOTICE.md)
 <br>
@@ -54,7 +54,7 @@ Optional paid services and their costs are listed in Settings.
   admins add, open and manage every company from Settings → Admin (see [Roles and Admin settings](#roles-and-admin-settings)).
 - **Guided setup:** after you create your account, a one-question-at-a-time wizard connects Twilio, email, Gmail and
   AI. Skip any step and finish it later in Settings.
-- **Themes:** Light (default), Dark, PlayStation and Hacker, switchable from the sidebar, with previews in Settings → Appearance.
+- **Themes:** Light (default), Dark, Cubes and Hacker, switchable from the sidebar. Optional Liquid Glass and custom WebP wallpapers are available in Settings → Appearance on each device.
 
 Incoming calls are enabled by default for new settings; a manager can switch them off in Settings → Incoming calls and texts.
 Choose **Connect calls and texts** there to configure Twilio's incoming webhooks.
@@ -72,41 +72,41 @@ incoming message routing that needs separate configuration.
 
 ## Screenshots
 
-<p align="center"><img src="docs/screenshots/dialer.png" alt="The dialer: analog clocks for each time zone, the lead list, and the selected lead with their local time and opening hours" width="900"></p>
+<p align="center"><img src="docs/screenshots/dialer.jpg" alt="The dialer: analog clocks for each time zone, the lead list, and the selected lead with their local time and opening hours" width="900"></p>
 <p align="center"><sub>The dialer: a clock for each time zone your leads are in (drag to reorder, sort, or hide), who you're calling, their local time and opening hours, pinned details and the script.</sub></p>
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/screenshots/dashboard.png" alt="The dashboard with today's numbers, what's due and calls per day"><br><sub>Dashboard: today's calls, what's due, lead weather and calls per day.</sub></td>
-    <td width="50%"><img src="docs/screenshots/tasks.png" alt="Tasks with callbacks and follow-ups"><br><sub>Tasks: callbacks, follow-ups and your own to-dos in one list.</sub></td>
+    <td width="50%"><img src="docs/screenshots/dashboard.jpg" alt="The dashboard with today's numbers, what's due and calls per day"><br><sub>Dashboard: today's calls, what's due, lead weather and calls per day.</sub></td>
+    <td width="50%"><img src="docs/screenshots/tasks.jpg" alt="Tasks with callbacks and follow-ups"><br><sub>Tasks: callbacks, follow-ups and your own to-dos in one list.</sub></td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/screenshots/unibox.png" alt="Unibox with texts and an email thread"><br><sub>Unibox: texts and email replies in one inbox, with an unread count in the sidebar.</sub></td>
-    <td width="50%"><img src="docs/screenshots/automations.png" alt="An automation on the canvas: call outcome, an If with Yes and No branches to two texts, and a wait then follow-up"><br><sub>Automations: connect nodes into branches, like an If that texts each kind of lead differently.</sub></td>
+    <td width="50%"><img src="docs/screenshots/unibox.jpg" alt="Unibox with text and email filters"><br><sub>Unibox: texts and email replies in one inbox, with an unread count in the sidebar.</sub></td>
+    <td width="50%"><img src="docs/screenshots/automations.jpg" alt="The automations page"><br><sub>Automations: connect nodes into branches, like an If that texts each kind of lead differently.</sub></td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/screenshots/campaigns.png" alt="Campaign cards"><br><sub>Campaigns: each with its script, leads and settings.</sub></td>
-    <td width="50%"><img src="docs/screenshots/leads.png" alt="The leads list"><br><sub>Leads: who to call next, follow-ups and the do-not-call list.</sub></td>
+    <td width="50%"><img src="docs/screenshots/campaigns.jpg" alt="Campaign cards"><br><sub>Campaigns: each with its script, leads and settings.</sub></td>
+    <td width="50%"><img src="docs/screenshots/leads.jpg" alt="The leads list"><br><sub>Leads: who to call next, follow-ups and the do-not-call list.</sub></td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/screenshots/pipeline.png" alt="The pipeline board with stages"><br><sub>Pipeline: drag leads between stages; deal values add up.</sub></td>
-    <td width="50%"><img src="docs/screenshots/scripts.png" alt="A campaign's scripts with calls, connects and meeting rate for each"><br><sub>Scripts: several per campaign, each with its own calls, connects and meeting rate.</sub></td>
+    <td width="50%"><img src="docs/screenshots/pipeline.jpg" alt="The pipeline board with stages"><br><sub>Pipeline: drag leads between stages; deal values add up.</sub></td>
+    <td width="50%"><img src="docs/screenshots/scripts.jpg" alt="The campaign scripts page"><br><sub>Scripts: several per campaign, each with its own calls, connects and meeting rate.</sub></td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/screenshots/analytics.png" alt="Analytics: calls, connects and connect rate, calls per day, how calls ended and calls by person"><br><sub>Analytics: calls and connects over time, how calls ended, and who made them.</sub></td>
-    <td width="50%"><img src="docs/screenshots/voicemails.png" alt="Recorded voicemails with what each one says and its campaign tag"><br><sub>Voicemails: record once, tag the campaign, see what each one says.</sub></td>
+    <td width="50%"><img src="docs/screenshots/analytics.jpg" alt="Analytics: calls, connects and connect rate, calls per day, how calls ended and calls by person"><br><sub>Analytics: calls and connects over time, how calls ended, and who made them.</sub></td>
+    <td width="50%"><img src="docs/screenshots/voicemails.jpg" alt="The voicemails page"><br><sub>Voicemails: record once, tag the campaign, see what each one says.</sub></td>
   </tr>
 </table>
 
 ### Themes
 
-Light is the default. Switch themes from the button above your profile in the sidebar.
+Light is the default. Switch themes or toggle Liquid Glass from the sidebar. In Settings → Account → Appearance, you can choose a wallpaper; it is converted to WebP and stored in your browser on that device.
 
 <table>
   <tr>
-    <td width="33%"><img src="docs/screenshots/theme-dark.png" alt="The dialer in Dark theme"><br><sub>Dark</sub></td>
-    <td width="33%"><img src="docs/screenshots/theme-playstation.png" alt="The dialer in PlayStation theme"><br><sub>PlayStation</sub></td>
-    <td width="33%"><img src="docs/screenshots/theme-hacker.png" alt="The dialer in Hacker theme, with rising 0s and 1s behind it"><br><sub>Hacker</sub></td>
+    <td width="33%"><img src="docs/screenshots/theme-dark.jpg" alt="The dashboard in Dark Liquid Glass"><br><sub>Dark · Liquid Glass</sub></td>
+    <td width="33%"><img src="docs/screenshots/theme-cubes.jpg" alt="The dashboard in Cubes Liquid Glass"><br><sub>Cubes · Liquid Glass</sub></td>
+    <td width="33%"><img src="docs/screenshots/theme-hacker.jpg" alt="The dialer in Hacker Liquid Glass, with rising 0s and 1s behind it"><br><sub>Hacker · Liquid Glass</sub></td>
   </tr>
 </table>
 

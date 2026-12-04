@@ -1,0 +1,126 @@
+/* The finish is opt-in; reduced-transparency users keep the original opaque surfaces. */
+.appearance-glass { margin-top: var(--space-5); }
+:is(.campaigns-head, .scripts-page__lede, .scripts-campaign > header, .pipeline-header, .pipeline-stage-nav, .calls-page__header, .analytics-head, .analytics-definition, .unibox__intro, .settings-tabs, .settings-nav) {
+  padding: var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-surface);
+  background: var(--color-surface);
+}
+.settings-page { max-width: none; }
+.settings-layout { grid-template-columns: 200px minmax(0, 1fr); gap: var(--space-4); }
+.settings-content, .settings-content .settings-panel { min-width: 0; max-width: none; }
+.settings-content > .settings-grid { padding-top: 0; border-top: 0; }
+.settings-card, .settings-panel { border-radius: var(--radius-surface); }
+.settings-nav__group > span { color: var(--color-text-muted); }
+html[data-wallpaper="custom"] .app-shell { background-image: var(--wallpaper-image) !important; background-size: cover !important; background-position: center !important; background-repeat: no-repeat !important; background-attachment: fixed !important; }
+.wallpaper-settings { display: grid; gap: var(--space-3); margin-top: var(--space-5); padding: var(--space-4); border: 1px solid var(--color-border); border-radius: var(--radius-surface); }
+.wallpaper-settings p { margin: var(--space-1) 0 0; color: var(--color-text-muted); font-size: var(--font-size-meta); }
+.wallpaper-settings__actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.wallpaper-settings__upload { display: inline-flex; align-items: center; cursor: pointer; }
+.wallpaper-settings__upload input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.wallpaper-settings__upload:focus-within { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+html[data-appearance="matrix"] .lead-records .lead-list-table th { background: var(--color-surface-raised); color: var(--color-text-muted); }
+:is(.nav-item, .quiet-button, .outline-button, .toolbar-button, .icon-button):focus-visible { background: var(--color-surface-raised); color: var(--color-text); }
+:is(.primary-button, .call-button):focus-visible:not(:disabled) { background: var(--color-accent-hover); }
+@media (max-width: 760px) { .settings-layout { grid-template-columns: 1fr; } }
+@supports (backdrop-filter: blur(14px)) {
+  @media (prefers-reduced-transparency: no-preference) {
+    html[data-glass="on"] :is(.topbar, .home-results, .analytics-card, .calls-chart, .settings-panel, .settings-card, .calls-history, .incoming-status, .unibox__layout, .call-widget, .lead-toolbar, .lead-table-wrap, .pipeline-column, .calls-card, .followups, .dash-banner, .queue-layout, .dial-strip) {
+      background:
+        linear-gradient(135deg, rgb(255 255 255 / 16%), transparent 35%, transparent 68%, rgb(255 255 255 / 7%)),
+        color-mix(in srgb, var(--color-surface) 75%, transparent);
+      border-color: color-mix(in srgb, var(--color-border) 75%, white);
+      box-shadow: inset 0 1px rgb(255 255 255 / 55%), inset 1px 0 rgb(255 255 255 / 18%), 0 8px 24px rgb(15 23 42 / 9%);
+      backdrop-filter: blur(14px) saturate(1.45);
+    }
+    html[data-theme="dark"][data-glass="on"] :is(.topbar, .home-results, .analytics-card, .calls-chart, .settings-panel, .settings-card, .calls-history, .incoming-status, .unibox__layout, .call-widget, .lead-toolbar, .lead-table-wrap, .pipeline-column, .calls-card, .followups) {
+      background:
+        linear-gradient(135deg, rgb(255 255 255 / 12%), transparent 35%, transparent 70%, rgb(255 255 255 / 5%)),
+        color-mix(in srgb, var(--color-surface) 78%, transparent);
+      border-color: color-mix(in srgb, var(--color-border) 80%, white);
+      box-shadow: inset 0 1px rgb(255 255 255 / 25%), inset 1px 0 rgb(255 255 255 / 9%), 0 8px 24px rgb(0 0 0 / 22%);
+    }
+    html[data-theme="dark"][data-glass="on"] .sidebar {
+      background: linear-gradient(135deg, rgb(255 255 255 / 10%), transparent 35%, transparent 70%, rgb(255 255 255 / 4%)), color-mix(in srgb, var(--color-sidebar) 78%, transparent);
+      border-color: color-mix(in srgb, var(--color-border) 80%, white);
+      box-shadow: inset -1px 0 rgb(255 255 255 / 10%), 8px 0 24px rgb(0 0 0 / 16%);
+      backdrop-filter: blur(14px) saturate(1.45);
+    }
+    html[data-theme="dark"][data-glass="on"] .lead-records {
+      background: linear-gradient(145deg, rgb(255 255 255 / 15%), transparent 32%, rgb(255 255 255 / 4%) 100%), color-mix(in srgb, var(--color-surface) 76%, transparent);
+      border-color: color-mix(in srgb, var(--color-border) 70%, white);
+      box-shadow: inset 0 1px rgb(255 255 255 / 26%), inset 1px 0 rgb(255 255 255 / 9%), 0 10px 24px rgb(0 0 0 / 22%);
+      backdrop-filter: blur(14px) saturate(1.45);
+    }
+    html[data-theme="dark"][data-glass="on"] .lead-records :is(.lead-toolbar, .lead-table-wrap, .lead-list-table) {
+      background: transparent;
+      box-shadow: none;
+      backdrop-filter: none;
+    }
+    html[data-theme="dark"][data-glass="on"] .lead-records .lead-list-table th { background: rgb(255 255 255 / 6%); }
+    html[data-theme="dark"][data-glass="on"] .lead-records .lead-list-table tbody tr:hover,
+    html[data-theme="dark"][data-glass="on"] .lead-records .lead-list-table tbody tr.is-current { background: rgb(255 255 255 / 7%); }
+    /* One blur per column, rather than one per lead, keeps large pipelines responsive. */
+    html[data-theme="dark"][data-glass="on"] .pipeline-column {
+      background: linear-gradient(155deg, rgb(255 255 255 / 15%), rgb(255 255 255 / 3%) 35%, transparent 65%), color-mix(in srgb, var(--color-surface) 70%, transparent);
+      border-color: color-mix(in srgb, var(--color-border) 65%, white);
+      box-shadow: inset 0 1px rgb(255 255 255 / 30%), inset 1px 0 rgb(255 255 255 / 10%), 0 12px 26px rgb(0 0 0 / 22%);
+    }
+    html[data-theme="dark"][data-glass="on"] .pipeline-card {
+      background: linear-gradient(145deg, rgb(255 255 255 / 13%), transparent 42%, rgb(255 255 255 / 3%)), color-mix(in srgb, var(--color-surface-raised) 75%, transparent);
+      border-color: color-mix(in srgb, var(--color-border) 70%, white);
+      box-shadow: inset 0 1px rgb(255 255 255 / 18%), 0 4px 12px rgb(0 0 0 / 18%);
+    }
+    html[data-theme="dark"][data-glass="on"] .pipeline-card:hover {
+      border-color: color-mix(in srgb, var(--color-accent-text) 45%, var(--color-border-strong));
+      box-shadow: inset 0 1px rgb(255 255 255 / 28%), 0 6px 16px rgb(0 0 0 / 26%);
+    }
+    html[data-theme="dark"][data-glass="on"] .pipeline-column.is-over {
+      border-color: var(--color-accent);
+      background: linear-gradient(155deg, rgb(255 255 255 / 14%), transparent 55%), color-mix(in srgb, var(--color-accent-subtle) 78%, transparent);
+    }
+    html[data-theme="dark"][data-glass="on"] :is(.home-focus, .tasks-open, .tasks-done, .campaign-card, .campaigns-head, .scripts-page__lede, .scripts-campaign > header, .script-card, .pipeline-header, .pipeline-stage-nav, .calls-page__header, .analytics-head, .analytics-definition, .unibox__intro, .automation-row, .vault-welcome, .vault-item, .settings-tabs, .settings-nav, .lead-form, .modal-card, .script-preview, .pdf-viewer, .composer) {
+      background: linear-gradient(135deg, rgb(255 255 255 / 12%), transparent 35%, transparent 70%, rgb(255 255 255 / 5%)), color-mix(in srgb, var(--color-surface) 78%, transparent);
+      border: 1px solid color-mix(in srgb, var(--color-border) 80%, white);
+      box-shadow: inset 0 1px rgb(255 255 255 / 25%), inset 1px 0 rgb(255 255 255 / 9%), 0 8px 24px rgb(0 0 0 / 22%);
+      backdrop-filter: blur(14px) saturate(1.45);
+    }
+    html[data-theme="dark"][data-glass="on"] .call-history-list { background: transparent; }
+    html[data-theme="dark"][data-glass="on"] .composer--max { box-shadow: 0 0 0 100vmax rgb(0 0 0 / 40%), inset 0 1px rgb(255 255 255 / 25%), 0 24px 60px rgb(0 0 0 / 30%); }
+    html[data-theme="dark"][data-glass="on"] .call-history-list article { background: transparent; border-bottom: 1px solid var(--color-border); }
+    html[data-theme="dark"][data-glass="on"] .calls-chart__grid line { stroke-dasharray: none; opacity: .7; }
+    html[data-theme="dark"][data-glass="on"] :is(.quiet-button, .calls-outline-button, .toolbar-button) { background: linear-gradient(135deg, rgb(255 255 255 / 8%), transparent), color-mix(in srgb, var(--color-surface-raised) 70%, transparent); }
+    html[data-glass="on"] :is(.primary-button, .call-button):not(:disabled) { background: linear-gradient(155deg, rgb(255 255 255 / 24%), transparent 48%, rgb(0 0 0 / 10%)), var(--color-accent); box-shadow: inset 0 1px rgb(255 255 255 / 35%), 0 3px 10px rgb(0 0 0 / 12%); }
+    html[data-glass="on"] :is(.primary-button, .call-button):not(:disabled):is(:hover, :focus-visible) { background: linear-gradient(155deg, rgb(255 255 255 / 28%), transparent 55%), var(--color-accent-hover); }
+    html[data-glass="on"] .queue-layout .call-list { background: color-mix(in srgb, var(--color-surface-raised) 65%, transparent); }
+    /* Light and PlayStation keep their own palette and the PlayStation sidebar artwork. */
+    html[data-theme="light"][data-glass="on"] :is(.sidebar, .home-focus, .tasks-open, .tasks-done, .campaign-card, .campaigns-head, .scripts-page__lede, .scripts-campaign > header, .script-card, .pipeline-header, .pipeline-stage-nav, .calls-page__header, .analytics-head, .analytics-definition, .unibox__intro, .automation-row, .vault-welcome, .vault-item, .settings-tabs, .settings-nav, .lead-form, .modal-card, .script-preview, .pdf-viewer, .composer, .lead-records) {
+      border-color: color-mix(in srgb, var(--color-border) 80%, white);
+      box-shadow: inset 0 1px rgb(255 255 255 / 85%), inset 1px 0 rgb(255 255 255 / 45%), 0 8px 24px rgb(15 23 42 / 12%);
+      backdrop-filter: blur(14px) saturate(1.35);
+    }
+    html[data-theme="light"][data-glass="on"] :is(.home-focus, .tasks-open, .tasks-done, .campaign-card, .campaigns-head, .scripts-page__lede, .scripts-campaign > header, .script-card, .pipeline-header, .pipeline-stage-nav, .calls-page__header, .analytics-head, .analytics-definition, .unibox__intro, .automation-row, .vault-welcome, .vault-item, .settings-tabs, .settings-nav, .lead-form, .modal-card, .script-preview, .pdf-viewer, .composer, .lead-records) {
+      background: linear-gradient(145deg, rgb(255 255 255 / 55%), transparent 40%, rgb(255 255 255 / 18%)), color-mix(in srgb, var(--color-surface) 76%, transparent);
+    }
+    html[data-theme="light"][data-glass="on"]:not([data-appearance="cubes"]) .sidebar { background: linear-gradient(145deg, rgb(255 255 255 / 16%), transparent 55%), color-mix(in srgb, var(--ink-900) 88%, transparent); }
+    html[data-theme="light"][data-glass="on"] .lead-records :is(.lead-toolbar, .lead-table-wrap, .lead-list-table) { background: transparent; box-shadow: none; backdrop-filter: none; }
+    html[data-theme="light"][data-glass="on"] .lead-records .lead-list-table th { background: rgb(255 255 255 / 35%); }
+    html[data-theme="light"][data-glass="on"] .lead-records .lead-list-table tbody tr:hover,
+    html[data-theme="light"][data-glass="on"] .lead-records .lead-list-table tbody tr.is-current { background: rgb(255 255 255 / 42%); }
+    html[data-theme="light"][data-glass="on"] .pipeline-card { background: linear-gradient(145deg, rgb(255 255 255 / 65%), transparent 60%), color-mix(in srgb, var(--color-surface-raised) 78%, transparent); border-color: var(--color-border); box-shadow: inset 0 1px rgb(255 255 255 / 75%), 0 4px 12px rgb(15 23 42 / 10%); }
+    html[data-theme="light"][data-glass="on"] .pipeline-column.is-over { border-color: var(--color-accent); background: color-mix(in srgb, var(--color-accent-subtle) 80%, transparent); }
+    html[data-theme="light"][data-glass="on"] .call-history-list, html[data-theme="light"][data-glass="on"] .call-history-list article { background: transparent; }
+    html[data-theme="light"][data-glass="on"] :is(.quiet-button, .calls-outline-button, .toolbar-button) { background: linear-gradient(135deg, rgb(255 255 255 / 55%), transparent), color-mix(in srgb, var(--color-surface-raised) 75%, transparent); }
+    html[data-theme="light"][data-glass="on"] .composer--max { box-shadow: 0 0 0 100vmax rgb(0 0 0 / 40%), inset 0 1px rgb(255 255 255 / 85%), 0 24px 60px rgb(0 0 0 / 25%); }
+  }
+}
+
+/* Keep the matrix palette on the lead table in both glass and solid modes. */
+html[data-appearance="matrix"][data-glass="on"] .lead-records .lead-list-table th {
+  background: color-mix(in srgb, var(--color-surface-raised) 80%, transparent);
+  color: var(--color-text-muted);
+}
+.task-complete:checked { animation: task-check 250ms ease-out; }
+@keyframes task-check { 50% { transform: scale(1.2); } }
+@media (prefers-reduced-motion: reduce) { .task-complete:checked { animation: none; } }
+.list-more { margin: 12px; }

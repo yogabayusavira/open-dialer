@@ -2,6 +2,7 @@ import { createContext, CSSProperties, FormEvent, KeyboardEvent as ReactKeyboard
 import { Background, Controls, Handle, Position, ReactFlow, useEdgesState, useNodesState } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { createRoot } from "react-dom/client";
+import { createPortal } from "react-dom";
 import {
   Inbox,
   Send,
@@ -10,7 +11,9 @@ import {
   BadgeCheck,
   CalendarClock,
   Check,
+  ChevronLeft,
   ChevronRight,
+  CalendarDays,
   CircleAlert,
   ClipboardList,
   ExternalLink,
@@ -35,6 +38,8 @@ import {
   SlidersHorizontal,
   Settings2,
   Sparkles,
+  MirrorRectangular,
+  Opacity,
   UserPlus,
   Users,
   X,
@@ -97,7 +102,7 @@ import {
 } from "lucide-react";
 import { Call, Device } from "@twilio/voice-sdk";
 import { hoursStatus, nowIn, parseHours } from "./hours";
-import { automationTriggers, exampleAutomations, flowGraph, n8nTemplate, openDialerExport } from "./automation-export";
+import { automationTriggers, flowGraph, n8nTemplate, openDialerExport } from "./automation-export";
 import type { Automation, AutomationStep, AutomationTrigger, ConditionOp, FlowEdge, FlowNode } from "./automation-export";
 import { money, prices } from "./prices";
 import { about } from "./about";
@@ -110,6 +115,8 @@ import type { SmartSource, SmartVariable } from "./smart-variables";
 import "./styles.css";
 import "./design-system.css";
 import "./theme-matrix.css";
+import "./glass.css";
+import { dashboardPeriodStart, dashboardPeriods, dashboardWonSeries, type DashboardPeriod } from "./dashboard-period";
 import { Binary } from "lucide-react";
 import { HackerVisitor, MatrixRain } from "./matrix-rain";
 
@@ -235,7 +242,7 @@ type Appearance = "dark" | "light" | "cubes" | "matrix" | "hacker";
 const themes = [
   { value: "light", label: "Light", icon: Sun, shot: "/appearance-light.webp", note: "White and grey pages on a faint grid, a dark sidebar and an amber accent." },
   { value: "dark", label: "Dark", icon: Moon, shot: "/appearance-dark.webp", note: "Dark surfaces with a purple accent. Easy on the eyes through long calling sessions." },
-  { value: "cubes", label: "PlayStation", icon: Grid3x3, shot: "/appearance-cubes.webp", note: "Light pages over white cubes, blue accents and a cube-lit sidebar." },
+  { value: "cubes", label: "Cubes", icon: Grid3x3, shot: "/appearance-cubes.webp", note: "Light pages over white cubes, blue accents and a cube-lit sidebar." },
   { value: "matrix", label: "Hacker", icon: Binary, shot: "/appearance-matrix.webp", note: "Dark and green, with 0s and 1s rising behind the app and through the logo." },
 ] as const;
 // Easter egg: only offered in Settings → Appearance, never by the sidebar button. Hacker, plus a visitor now and then.
@@ -734,17 +741,74 @@ function campaignsOf(leads: Lead[]) {
 
 // The app-wide campaign. "All campaigns" is listed first, only where a page can show several at once, and is never the default.
 const allCampaignsValue = "__all__";
-function CampaignPicker({ campaigns, value, onChange, allowAll = true }: { campaigns: string[]; value: string; onChange: (name: string) => void; allowAll?: boolean }) {
-  if (!campaigns.length) return null;
-  return (
-    <label className="campaign-picker">
-      <Megaphone size={16} aria-hidden="true" />
-      <select value={value} onChange={(event) => onChange(event.target.value)} aria-label="Campaign">
-        {allowAll && <option value={allCampaignsValue}>All campaigns</option>}
-        {campaigns.map((name) => <option key={name}>{name}</option>)}
-      </select>
-    </label>
-  );
+
+function MoreRows({ remaining, onMore }: { remaining: number; onMore: () => void }) {
+  const ref = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const element = ref.current;
+    if (!element || !remaining || !("IntersectionObserver" in window)) return;
+    const observer = new IntersectionObserver((entries) => { if (entries.some((entry) => entry.isIntersecting)) onMore(); }, { rootMargin: "100px" });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [remaining, onMore]);
+  return remaining > 0 ? <button ref={ref} type="button" className="quiet-button list-more" onClick={onMore}>Load more ({remaining.toLocaleString()} remaining)</button> : null;
+}
+
+function CompletingCheckbox({ label, onDone }: { label: string; onDone: () => void }) {
+  const [checked, setChecked] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
+  return <input type="checkbox" className="task-complete" checked={checked} disabled={checked} aria-label={label} onChange={() => {
+    setChecked(true);
+    timer.current = setTimeout(onDone, window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 250);
+  }} />;
+}
+
+function SidebarCampaignPicker({ campaigns, value, onChange }: { campaigns: string[]; value: string; onChange: (name: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const [position, setPosition] = useState({ top: 0, left: 0, width: 0, maxHeight: 300 });
+  const trigger = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  const label = value === allCampaignsValue ? "All campaigns" : value;
+  useLayoutEffect(() => {
+    if (!open) return;
+    const place = () => {
+      const rect = trigger.current?.getBoundingClientRect();
+      if (!rect) return;
+      const availableBelow = window.innerHeight - rect.bottom - 12;
+      const above = availableBelow < 180 && rect.top > availableBelow;
+      const maxHeight = Math.min(400, Math.max(100, above ? rect.top - 12 : availableBelow));
+      const width = Math.min(Math.max(rect.width, 280), window.innerWidth - 16);
+      setPosition({ top: above ? Math.max(8, rect.top - maxHeight - 6) : rect.bottom + 6, left: Math.max(8, Math.min(rect.left, window.innerWidth - width - 8)), width, maxHeight });
+    };
+    place();
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    menu.current?.querySelector<HTMLButtonElement>('[aria-checked="true"]')?.focus();
+    const outside = (event: PointerEvent) => { const target = event.target as Node; if (!trigger.current?.contains(target) && !menu.current?.contains(target)) setOpen(false); };
+    const focusOutside = (event: FocusEvent) => { const target = event.target as Node; if (!trigger.current?.contains(target) && !menu.current?.contains(target)) setOpen(false); };
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("focusin", focusOutside);
+    return () => { window.removeEventListener("resize", place); window.removeEventListener("scroll", place, true); document.removeEventListener("pointerdown", outside); document.removeEventListener("focusin", focusOutside); };
+  }, [open]);
+  const close = () => { setOpen(false); trigger.current?.focus(); };
+  return <div className="sidebar-campaign">
+    <button ref={trigger} type="button" className="sidebar-campaign-button" aria-label={`Campaign: ${label}`} aria-haspopup="menu" aria-expanded={open} aria-controls={open ? "sidebar-campaign-menu" : undefined} title={label} onClick={() => setOpen(!open)}>
+      <Megaphone size={16} aria-hidden="true" /><span>{label}</span><ChevronDown size={15} aria-hidden="true" />
+    </button>
+    {open && createPortal(<div ref={menu} id="sidebar-campaign-menu" className="sidebar-campaign-menu" role="menu" aria-label="Choose campaign" style={position} onKeyDown={(event) => {
+      if (event.key === "Escape") { event.preventDefault(); close(); return; }
+      if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+      event.preventDefault();
+      const items = Array.from(menu.current?.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]') || []);
+      const current = items.indexOf(document.activeElement as HTMLButtonElement);
+      const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : (current + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+      items[next]?.focus();
+    }}>
+      <div className="sidebar-campaign-menu__label">Campaign</div>
+      {[allCampaignsValue, ...campaigns].map((name) => <button type="button" role="menuitemradio" aria-checked={name === value} key={name} title={name === allCampaignsValue ? "All campaigns" : name} onClick={() => { onChange(name); close(); }}><span>{name === allCampaignsValue ? "All campaigns" : name}</span>{name === value && <Check size={16} aria-hidden="true" />}</button>)}
+    </div>, document.body)}
+  </div>;
 }
 
 // The lead's own note, ignoring the placeholder older imports wrote when a row had none.
@@ -1001,6 +1065,7 @@ function App() {
     return () => window.removeEventListener("popstate", onBack);
   }, []);
   const [state, setState] = useState<State | null>(null);
+  const [pageActions, setPageActions] = useState<HTMLDivElement | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   // A toast can carry one next step ("Start calling", "Import more leads"); it shows only with its own message.
   const [noticeAction, setNoticeAction] = useState<{ message: string; label: string; run: () => void } | null>(null);
@@ -1031,6 +1096,8 @@ function App() {
   const [welcomeToken, setWelcomeToken] = useState(welcomeFromHash);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [appearance, setAppearance] = useState<Appearance>(() => { const saved = localStorage.getItem("open-dialer-theme"); return saved === "dark" || saved === "cubes" || saved === "matrix" || saved === "hacker" ? saved : "light"; });
+  const [glass, setGlass] = useState(() => { try { return localStorage.getItem("open-dialer-glass") === "on"; } catch { return false; } });
+  const [wallpaper, setWallpaper] = useState(() => { try { return localStorage.getItem("open-dialer-wallpaper") || ""; } catch { return ""; } });
 
   const refresh = async () => {
     try {
@@ -1080,6 +1147,11 @@ function App() {
     document.documentElement.dataset.appearance = appearance === "hacker" ? "matrix" : appearance;
     localStorage.setItem("open-dialer-theme", appearance);
   }, [appearance]);
+  useEffect(() => {
+    document.documentElement.dataset.glass = glass ? "on" : "off";
+    try { localStorage.setItem("open-dialer-glass", glass ? "on" : "off"); } catch { /* Appearance still applies for this session. */ }
+  }, [glass]);
+  useEffect(() => { const root = document.documentElement; root.dataset.wallpaper = wallpaper ? "custom" : "default"; if (wallpaper) root.style.setProperty("--wallpaper-image", `url("${wallpaper}")`); else root.style.removeProperty("--wallpaper-image"); }, [wallpaper]);
   // Success toasts close themselves; error toasts stay until dismissed.
   useEffect(() => {
     if (!notice || recentErrors.has(notice)) return;
@@ -1110,6 +1182,7 @@ function App() {
 
   const [activeCall, setActiveCall] = useState<ActiveCall | null>(null);
   const [messageDraft, setMessageDraft] = useState<{ lead: Lead; channel: "sms" | "email"; campaign: string } | null>(null);
+  const [pendingCampaignScreen, setPendingCampaignScreen] = useState<"queue" | "scripts" | null>(null);
   const [incoming, setIncoming] = useState<IncomingCall | null>(null);
   const [listening, setListening] = useState<"off" | "connecting" | "ready" | "error">("off");
   const incomingRef = useRef<IncomingCall | null>(null);
@@ -1333,10 +1406,12 @@ function App() {
   };
   const setTaskDone = async (lead: Lead, done: boolean) => {
     // Move the task across right away; the refresh confirms it.
-    setState((current) => current && { ...current, leads: current.leads.map((item) => (item.id === lead.id ? { ...item, taskDone: done ? { at: new Date().toISOString(), due: item.due } : undefined } : item)) });
+    setState((current) => current && { ...current, leads: current.leads.map((item) => (item.id === lead.id ? { ...item, due: !done ? item.taskDone?.due || item.due : item.due, taskDone: done ? { at: new Date().toISOString(), due: item.due } : undefined } : item)) });
+    if (done) setNotice("Moving to Done recently…");
     try {
       await api(`/api/leads/${lead.id}/task`, { method: "POST", body: JSON.stringify({ done }) });
       await refresh();
+      if (done) notifyWith("Moved to Done recently.", "Undo", () => void setTaskDone(lead, false));
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "Could not update the task.");
       await refresh();
@@ -1361,12 +1436,15 @@ function App() {
   const changeTask = async (task: Task, change: { done: boolean } | "delete") => {
     // Update the list right away; the refresh confirms it.
     setState((current) => current && { ...current, tasks: change === "delete" ? (current.tasks || []).filter((item) => item.id !== task.id) : (current.tasks || []).map((item) => (item.id === task.id ? { ...item, doneAt: change.done ? new Date().toISOString() : null } : item)) });
+    if (change !== "delete" && change.done) setNotice("Moving to Done recently…");
     try {
       await api(`/api/tasks/${task.id}`, change === "delete" ? { method: "DELETE" } : { method: "PATCH", body: JSON.stringify(change) });
+      await refresh();
+      if (change !== "delete" && change.done) notifyWith("Moved to Done recently.", "Undo", () => void changeTask(task, { done: false }));
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "Could not update the task.");
+      await refresh();
     }
-    await refresh();
   };
   const tagLeads = async (ids: string[], name: string) => {
     try {
@@ -1493,6 +1571,7 @@ function App() {
   // Pages that work on one campaign ask for one when "All campaigns" is picked; pages that don't use a campaign say so.
   const allPicked = campaign === allCampaignsValue && campaigns.length > 0;
   const startCampaign = (name: string) => {
+    setPendingCampaignScreen(null);
     setCampaign(name);
     const first = callQueue(state.leads.filter((lead) => lead.campaigns?.includes(name)), state.calls)[0];
     if (first) setSelectedId(first.id);
@@ -1504,6 +1583,10 @@ function App() {
     onLocalSetup: changeLocalSetup,
     appearance,
     onTheme: setAppearance,
+    glass,
+    onGlass: setGlass,
+    wallpaper,
+    onWallpaper: setWallpaper,
     onOpenLead: (id: string) => { setSelectedId(id); setScreen("queue"); },
     onOpenVoicemails: () => setScreen("voicemails"),
     fullState: state,
@@ -1532,7 +1615,7 @@ function App() {
   };
   return (
     <main className="app-shell">
-      {(appearance === "matrix" || appearance === "hacker") && <MatrixRain />}
+      {!wallpaper && (appearance === "matrix" || appearance === "hacker") && <MatrixRain />}
       {appearance === "hacker" && <HackerVisitor />}
       {showWizard && <SetupWizard state={state} local={localSetup} onLocal={changeLocalSetup} onRefresh={refresh} onClose={closeWizard} />}
       <aside className="sidebar">
@@ -1542,13 +1625,13 @@ function App() {
           {nav.map(({ id, key, label, icon: Icon, group }, index, list) => (
             <Fragment key={id}>
               {group && group !== list[index - 1]?.group && (group !== "campaign" ? <div className="nav-group">{group}</div> : campaigns.length
-                ? <div className="sidebar-campaign"><CampaignPicker campaigns={campaigns} value={allPicked ? allCampaignsValue : singleCampaign} onChange={setCampaign} /></div>
+                ? <SidebarCampaignPicker campaigns={campaigns} value={allPicked ? allCampaignsValue : singleCampaign} onChange={(name) => { setPendingCampaignScreen(null); setCampaign(name); if (screen === "queue" && !activeCall && name !== allCampaignsValue) setSelectedId(callQueue(state.leads.filter((lead) => lead.campaigns?.includes(name)), state.calls)[0]?.id || null); }} />
                 : <button type="button" className="quiet-button sidebar-campaign sidebar-campaign--new" onClick={() => editCampaign("", "general")}><Plus size={16} aria-hidden="true" /> New campaign</button>)}
               <button
                 data-tour={`nav-${key}`}
                 className={`nav-item${screen === key ? " nav-item--active" : ""}`}
                 aria-current={screen === key ? "page" : undefined}
-                onClick={() => { setLeadsView("all"); setCallsView("conversations"); setScreen(key); }}
+                onClick={() => { setLeadsView("all"); setCallsView("conversations"); if ((key === "queue" || key === "scripts") && allPicked) { setPendingCampaignScreen(key); setScreen("campaigns"); } else { setPendingCampaignScreen(null); setScreen(key); } }}
               >
                 <Icon size={18} />
                 <span>{label}</span>
@@ -1564,7 +1647,7 @@ function App() {
             const at = themes.findIndex((theme) => theme.value === (appearance === "hacker" ? "matrix" : appearance));
             const { icon: Icon, label } = themes[at];
             const next = themes[(at + 1) % themes.length];
-            return <button type="button" className="sidebar-theme" title={`Theme: ${label}. Switch to ${next.label}`} aria-label={`Theme: ${label}. Switch to ${next.label}`} onClick={() => setAppearance(next.value)}><Icon size={16} aria-hidden="true" /> {label}</button>;
+            return <div className="sidebar-appearance"><button type="button" className="sidebar-theme" title={`Theme: ${label}. Switch to ${next.label}`} aria-label={`Theme: ${label}. Switch to ${next.label}`} onClick={() => setAppearance(next.value)}><Icon size={16} aria-hidden="true" /></button><span className="sidebar-appearance__label" title={`${label} ${glass ? "Liquid Glass" : "Theme"}`}>{label} {glass ? "Liquid Glass" : "Theme"}</span><button type="button" className="sidebar-glass" aria-label="Liquid Glass" aria-pressed={glass} title={glass ? "Turn Liquid Glass off" : "Turn Liquid Glass on"} onClick={() => setGlass(!glass)}>{glass ? <MirrorRectangular size={16} aria-hidden="true" /> : <Opacity size={16} aria-hidden="true" />}</button></div>;
           })()}
           <button className={`account-summary${screen === "settings" ? " is-active" : ""}`} type="button" title="Settings" aria-label={`${state.me.name}, ${state.workspace.name}: open Settings`} onClick={() => { setSettingsPage(null); setScreen("settings"); }}>
             {/* Notion-style face, the same DiceBear "notionists" avatar Guramo uses; seeded with the random user id, nothing personal. */}
@@ -1589,20 +1672,19 @@ function App() {
             <button type="button" className="text-link" onClick={() => void switchCompany(null).catch((error) => setNotice(error instanceof Error ? error.message : "Couldn't go back."))}>Back to {state.acting.home}</button>
           </div>
         )}
-        {screen !== "queue" && <header className="topbar page-enter" key={`header-${screen}`}>
+        {screen !== "calls" && screen !== "queue" && <header className="topbar page-enter" key={`header-${screen}`}>
           <div>
-            <p className="date-line">Workspace</p>
             <h1>
-              {screen === "settings" ? "Settings" : screen === "activity" ? "Logs" : nav.find((item) => item.key === screen)?.label}
+              {({ home: "My Dashboard", followups: "My Tasks", queue: "Dialer", scripts: "Campaign Scripts", leads: "Lead List", pipeline: "Deals & Pipeline", analytics: "Campaign Analytics", campaigns: "All Campaigns", automations: "AI & Automations", voicemails: "Voicemails Vault", settings: "Settings", activity: "Logs" } as Partial<Record<Screen, string>>)[screen] || nav.find((item) => item.key === screen)?.label}
             </h1>
-            {screen === "leads" && (
-              <p className="page-subtitle">
-                Everyone you’re calling, with the next action easy to spot.
-              </p>
-            )}
           </div>
-          <div className="top-actions">
-            
+          <div className="top-actions" ref={setPageActions}>
+            {screen === "home" && <DashboardSearch leads={state.leads} onOpen={setEditLead} />}
+            {screen === "campaigns" && <>
+              {campaigns.length > 0 && <button type="button" className="quiet-button" aria-pressed={allPicked} onClick={() => setCampaign(allCampaignsValue)}>{allPicked && <Check size={15} aria-hidden="true" />} All campaigns</button>}
+              <button type="button" className="quiet-button" onClick={() => setImportOpen("campaign")}><FileUp size={16} aria-hidden="true" /> Import into a campaign</button>
+              <button type="button" data-tour="new-campaign" className={campaigns.length ? "quiet-button" : "primary-button"} onClick={() => editCampaign("")}><Plus size={16} aria-hidden="true" /> New campaign</button>
+            </>}
             {/* The page's own main action: leads on Leads and Pipeline, tasks on Tasks, scripts on Scripts; none elsewhere. */}
             {(screen === "leads" || screen === "pipeline") && <button className="primary-button" onClick={() => setShowLeadForm(true)}><Plus size={18} /> Add lead</button>}
             {screen === "followups" && <button className="primary-button" onClick={() => setTaskDialog({})}><Plus size={18} /> Add task</button>}
@@ -1674,7 +1756,7 @@ function App() {
         </div>}
         <div className="page-enter" key={`content-${screen}`}>
         {screen === "queue" && activeCall && <CallWorkspace lead={state.leads.find((lead) => lead.id === activeCall.lead.id) || activeCall.lead} callId={activeCall.callId} campaign={lastStartedCall.current?.leadId === activeCall.lead.id ? lastStartedCall.current.campaign : singleCampaign} settings={state.campaignSettings || {}} automations={state.automations || []} transcription={featuresOf(state).transcription} captions={featuresOf(state).captions} onEditScript={editCampaign} onOpenPdf={setPdfFor} />}
-        {screen === "queue" && !activeCall && allPicked && <PickCampaign title="The Dialer calls one campaign at a time" body="Pick the campaign to call. The sidebar switches to it too." campaigns={campaigns} detail={(name) => { const count = scopeTo(name).leads.length; return `${count} lead${count === 1 ? "" : "s"}`; }} onPick={setCampaign} />}
+        {screen === "queue" && !activeCall && allPicked && <section className="dash-empty"><h1>Choose a campaign</h1><p>Select a campaign before starting the dialer.</p><button type="button" className="primary-button" onClick={() => { setPendingCampaignScreen("queue"); setScreen("campaigns"); }}>View campaigns</button></section>}
         {screen === "queue" && !activeCall && !allPicked && scopedSelected && (
           <Queue
             state={dialerScoped}
@@ -1740,7 +1822,7 @@ function App() {
             onStartDialing={() => setScreen("leads")}
             onOpenDialer={() => {
               setSelectedId(state.leads.find((lead) => !lead.dnc)?.id || null);
-              setScreen("queue");
+              if (allPicked) { setPendingCampaignScreen("queue"); setScreen("campaigns"); } else setScreen("queue");
             }}
             onUpgrade={() => setScreen("settings")}
           />
@@ -1799,7 +1881,7 @@ function App() {
             }}
           />
         )}
-        {screen === "analytics" && <Analytics calls={scoped.calls} team={state.team} isOwner={state.me.role === "owner"} onOpenCalls={() => setScreen("calls")} />}
+        {screen === "analytics" && <Analytics calls={scoped.calls} team={state.team} isOwner={state.me.role === "owner"} campaign={activeCampaign} onOpenCalls={() => setScreen("calls")} />}
         {screen === "unibox" && <Unibox messages={state.messages || []} leads={state.leads} onRefresh={refresh} onCompose={(lead, channel) => setMessageDraft({ lead, channel, campaign: messageCampaign(lead) })} onOpenLead={(id) => { setSelectedId(id); setScreen("queue"); }} onSetup={() => { setSettingsPage({ page: "incoming", key: Date.now() }); setScreen("settings"); }} />}
         {screen === "home" && (
           <Home
@@ -1812,11 +1894,13 @@ function App() {
           />
         )}
         {screen === "scripts" && <ScriptsPage leads={state.leads} calls={state.calls} settings={state.campaignSettings || {}} campaign={allPicked ? "" : singleCampaign} onPick={setCampaign} onEdit={editCampaign} onChanged={async (message) => { await refresh(); setNotice(message); }} />}
-        {screen === "automations" && <AutomationsPage automations={state.automations || []} leads={state.leads} settings={state.campaignSettings || {}} vault={state.voicemails || []} onRefresh={refresh} onOpenVault={() => setScreen("voicemails")} />}
-        {screen === "voicemails" && <VoicemailsPage vault={state.voicemails || []} automations={state.automations || []} settings={state.campaignSettings || {}} campaigns={campaigns} defaultCampaign={singleCampaign} onRefresh={refresh} onNotice={setNotice} />}
+        {screen === "automations" && <AutomationsPage actionHost={pageActions} automations={state.automations || []} leads={state.leads} settings={state.campaignSettings || {}} vault={state.voicemails || []} onRefresh={refresh} onOpenVault={() => setScreen("voicemails")} />}
+        {screen === "voicemails" && <VoicemailsPage actionHost={pageActions} vault={state.voicemails || []} automations={state.automations || []} settings={state.campaignSettings || {}} campaigns={campaigns} defaultCampaign={singleCampaign} onRefresh={refresh} onNotice={setNotice} />}
         {screen === "campaigns" && (
           <Campaigns
             leads={state.leads}
+            selected={allPicked ? allCampaignsValue : singleCampaign}
+            onPick={(name) => { setCampaign(name); if (name !== allCampaignsValue && pendingCampaignScreen) { if (pendingCampaignScreen === "queue") { const first = callQueue(state.leads.filter((lead) => lead.campaigns?.includes(name)), state.calls)[0]; setSelectedId(first?.id || null); } setScreen(pendingCampaignScreen); setPendingCampaignScreen(null); } }}
             onStart={startCampaign}
             onView={(name) => { setCampaign(name); setScreen("leads"); }}
             onStage={(name) => { setCampaign(name); setScreen("pipeline"); }}
@@ -1890,7 +1974,7 @@ function App() {
         setOutcomeLead(null);
         advanceFrom(await refresh(), outcomeLead, `${outcome} saved for ${leadLabel(outcomeLead)}.`);
       }} />}
-      {messageDraft && <LeadMessageComposer key={`${messageDraft.lead.id}:${messageDraft.channel}`} lead={messageDraft.lead} channel={messageDraft.channel} campaign={messageDraft.campaign} gmail={state.gmail} sender={state.email?.effectiveFrom || ""} onClose={() => setMessageDraft(null)} onSent={() => { setMessageDraft(null); setNotice(messageDraft.channel === "sms" ? "Text submitted to Twilio." : "Email submitted."); void refresh(); }} />}
+      {messageDraft && <LeadMessageComposer key={`${messageDraft.lead.id}:${messageDraft.channel}`} lead={messageDraft.lead} channel={messageDraft.channel} campaign={messageDraft.campaign} gmail={state.gmail} sender={state.email?.effectiveFrom || ""} center={screen === "unibox" && messageDraft.channel === "email" && !activeCall} onClose={() => setMessageDraft(null)} onSent={() => { setMessageDraft(null); setNotice(messageDraft.channel === "sms" ? "Text submitted to Twilio." : "Email submitted."); void refresh(); }} />}
       {bookingCheck && <BookingChecklist lead={bookingCheck.lead} campaign={bookingCheck.campaign} criteria={bookingCheck.criteria} onClose={() => setBookingCheck(null)} onBook={() => { const url = state.settings?.bookingUrl; if (!url) return showError("Add your Calendly or Cal.com link first: Settings → General → Booking link."); setBookingCheck(null); void openBooking(url, bookingCheck.lead.name).catch((error) => showError(error instanceof Error ? error.message : "Couldn't open the booking page.")); }} />}
       {editLead && <LeadForm lead={editLead} campaigns={campaigns} fields={state.settings?.fields} onClose={() => setEditLead(null)} onSaved={async () => { setEditLead(null); await refresh(); setNotice("Lead updated."); }} onDeleted={async () => { const name = leadLabel(editLead); setEditLead(null); if (selectedId === editLead.id) setSelectedId(null); await refresh(); setNotice(`${name} deleted.`); }} />}
       {tourAt !== null && <SetupTour steps={setupSteps(state, localSetup)} start={tourAt} onScreen={setScreen} onClose={() => setTourAt(null)} />}
@@ -1906,7 +1990,7 @@ const composerSizes = [["Small", "2"], ["Normal", "3"], ["Large", "5"], ["Huge",
 const composerColors = ["#000000", "#5f6368", "#d93025", "#e37400", "#188038", "#1a73e8", "#8430ce", "#ffffff"];
 const composerAligns = [["justifyLeft", "Align left", AlignLeft], ["justifyCenter", "Center", AlignCenter], ["justifyRight", "Align right", AlignRight]] as const;
 const composerToggles = ["bold", "italic", "underline", "insertOrderedList", "insertUnorderedList"];
-function LeadMessageComposer({ lead, channel, campaign, gmail, sender, onClose, onSent }: { lead: Lead; channel: "sms" | "email"; campaign: string; gmail?: State["gmail"]; sender: string; onClose: () => void; onSent: () => void }) {
+function LeadMessageComposer({ lead, channel, campaign, gmail, sender, center, onClose, onSent }: { lead: Lead; channel: "sms" | "email"; campaign: string; gmail?: State["gmail"]; sender: string; center?: boolean; onClose: () => void; onSent: () => void }) {
   const emailKey = Object.keys(lead.details || {}).find((key) => ["email", "emailaddress"].includes(key.toLowerCase().replace(/[^a-z0-9]/g, "")));
   const [to, setTo] = useState(channel === "sms" ? lead.phone : emailKey ? lead.details?.[emailKey] || "" : "");
   const [subject, setSubject] = useState("");
@@ -1961,7 +2045,7 @@ function LeadMessageComposer({ lead, channel, campaign, gmail, sender, onClose, 
   const keep = (event: ReactMouseEvent) => event.preventDefault(); // toolbar clicks keep the text selection
   const tool = (label: string, Icon: typeof Bold, onClick: () => void, on = false) => <button type="button" className={`composer__icon${on ? " is-on" : ""}`} aria-label={label} title={label} aria-pressed={on || undefined} onMouseDown={keep} onClick={onClick}><Icon size={17} /></button>;
   const dropdown = (name: NonNullable<typeof menu>, label: string, face: ReactNode) => <button type="button" className={`composer__drop${menu === name ? " is-on" : ""}`} aria-label={label} title={label} aria-expanded={menu === name} onMouseDown={keep} onClick={() => setMenu(menu === name ? null : name)}>{face}<ChevronDown size={13} aria-hidden="true" /></button>;
-  return <form className={`composer composer--${view}${barSpace ? " is-above-call" : ""}`} style={{ "--call-bar-space": `${barSpace}px` } as CSSProperties} role="dialog" aria-labelledby="composer-title" onSubmit={(event) => void submit(event)} onKeyDown={sendKey}>
+  return <form className={`composer composer--${view}${barSpace ? " is-above-call" : ""}${center && view === "max" && !barSpace ? " is-centered" : ""}`} style={{ "--call-bar-space": `${barSpace}px` } as CSSProperties} role="dialog" aria-labelledby="composer-title" onSubmit={(event) => void submit(event)} onKeyDown={sendKey}>
     <header className="composer__bar" onClick={() => view === "min" && setView("normal")}>
       <b id="composer-title">{email ? "New Message" : "New Text"}</b>
       {campaign && <span className="campaign-tag" title="Unibox tags this conversation with the campaign">{campaign}</span>}
@@ -2035,6 +2119,8 @@ function Unibox({ messages, leads, onRefresh, onCompose, onOpenLead, onSetup }: 
   const [newText, setNewText] = useState(false);
   const [channel, setChannel] = useState<"sms" | "email">("sms");
   const [filter, setFilter] = useState<"all" | "sms" | "email">("all");
+  const [visibleThreads, setVisibleThreads] = useState(20);
+  useEffect(() => { setVisibleThreads(20); }, [filter]);
   const [recipientId, setRecipientId] = useState("");
   const [recipientSearch, setRecipientSearch] = useState("");
   const messageList = useRef<HTMLDivElement>(null);
@@ -2066,16 +2152,15 @@ function Unibox({ messages, leads, onRefresh, onCompose, onOpenLead, onSetup }: 
     finally { setReplying(false); }
   };
   return <section className={`unibox${selected && active?.key === selected ? " unibox--reading" : ""}`} aria-label="Unibox">
-    <p className="unibox__intro">Your texts and connected Gmail conversations appear here.</p>
     <div className="unibox__layout">
       <aside className="unibox__sidebar" aria-label="Conversations">
         <div className="unibox__sidebar-heading"><div><h2>Inbox</h2><span>{shown.length} {shown.length === 1 ? "conversation" : "conversations"}</span></div><button type="button" className="quiet-button" onClick={() => setNewText((open) => !open)} aria-expanded={newText}><Plus size={15} /> New message</button></div>
         <div className="unibox__filters"><div className="segmented" role="group" aria-label="Filter conversations">{([ ["all", "All"], ["sms", "Texts"], ["email", "Email"] ] as const).map(([value, label]) => <button key={value} type="button" className={filter === value ? "is-active" : ""} aria-pressed={filter === value} disabled={replying} onClick={() => { setFilter(value); setSelected(null); setReplyError(""); }}>{label}</button>)}</div></div>
         {newText && <div className="unibox__new-text"><label htmlFor="unibox-channel">Message type</label><select id="unibox-channel" value={channel} onChange={(event) => { setChannel(event.target.value as "sms" | "email"); setRecipientId(""); }}><option value="sms">Text message</option><option value="email">Email</option></select><label htmlFor="unibox-recipient-search">Find a lead</label><input id="unibox-recipient-search" type="search" value={recipientSearch} onChange={(event) => { setRecipientSearch(event.target.value); setRecipientId(""); }} placeholder="Search name, company, number or email" /><label htmlFor="unibox-recipient">Choose a lead</label><select id="unibox-recipient" value={recipientId} onChange={(event) => setRecipientId(event.target.value)}><option value="">Select a lead…</option>{leads.filter((lead) => (channel === "email" || lead.phone) && `${leadLabel(lead)} ${lead.company} ${lead.phone} ${Object.values(lead.details || {}).join(" ")}`.toLowerCase().includes(recipientSearch.trim().toLowerCase())).map((lead) => <option key={lead.id} value={lead.id}>{leadLabel(lead)}{channel === "sms" && lead.phone ? ` · ${lead.phone}` : ` · ${lead.company}`}</option>)}</select><button type="button" className="quiet-button" disabled={!recipientId} onClick={() => { const lead = leads.find((item) => item.id === recipientId); if (lead) { setNewText(false); setFilter(channel); setSelected(channel === "sms" ? normalizePhone(lead.phone).phone.replace(/\D/g, "") : null); onCompose(lead, channel); } }}>Write {channel === "sms" ? "text" : "email"}</button></div>}
-        {!shown.length ? <div className="unibox__empty-list"><b>{filter === "all" ? "No messages yet" : filter === "sms" ? "No texts yet" : "No emails yet"}</b><p>{filter === "email" ? "Emails sent through Gmail and their replies appear here." : "Incoming texts will appear here."}</p>{filter !== "email" && <button type="button" className="text-link" onClick={onSetup}>Check incoming settings</button>}</div> : <div className="unibox__threads">{shown.map((thread) => <button type="button" key={thread.key} className={`unibox__thread${active?.key === thread.key ? " is-active" : ""}`} aria-current={active?.key === thread.key ? "true" : undefined} aria-label={`${thread.name}, ${messageChannel(thread.latest)}, ${new Date(thread.latest.at).toLocaleDateString()}`} disabled={replying} onClick={() => { setSelected(thread.key); setReplyError(""); }}>
+        {!shown.length ? <div className="unibox__empty-list"><b>{filter === "all" ? "No messages yet" : filter === "sms" ? "No texts yet" : "No emails yet"}</b><p>{filter === "email" ? "Emails sent through Gmail and their replies appear here." : "Incoming texts will appear here."}</p>{filter !== "email" && <button type="button" className="text-link" onClick={onSetup}>Check incoming settings</button>}</div> : <div className="unibox__threads">{shown.slice(0, visibleThreads).map((thread) => <button type="button" key={thread.key} className={`unibox__thread${active?.key === thread.key ? " is-active" : ""}`} aria-current={active?.key === thread.key ? "true" : undefined} aria-label={`${thread.name}, ${messageChannel(thread.latest)}, ${new Date(thread.latest.at).toLocaleDateString()}`} disabled={replying} onClick={() => { setSelected(thread.key); setReplyError(""); }}>
           <span className={`unibox__avatar${thread.lead ? " unibox__avatar--face" : ""}`} aria-hidden="true">{thread.lead ? <LeadFace id={thread.lead.id} /> : initials(thread.name)}</span><span className="unibox__thread-content"><span className="unibox__thread-top"><span className="unibox__thread-name"><b title={thread.name}>{thread.name}</b><span className={`unibox__channel-icon unibox__channel-icon--${messageChannel(thread.latest).toLowerCase()}`}><ChannelIcon name={messageChannel(thread.latest)} /><span className="unibox__channel-tooltip" aria-hidden="true">{messageChannel(thread.latest)}</span></span></span><time dateTime={thread.latest.at}>{new Date(thread.latest.at).toLocaleDateString(undefined, { month: "short", day: "numeric" })}</time></span>
           <span className="unibox__preview">{thread.latest.direction === "outgoing" ? "You: " : ""}{thread.latest.body || (thread.latest.mediaCount ? "Attachment" : "No text content")}</span></span>
-        </button>)}</div>}
+        </button>)}<MoreRows remaining={Math.max(0, shown.length - visibleThreads)} onMore={() => setVisibleThreads((count) => count + 20)} /></div>}
       </aside>
       <div className="unibox__conversation" aria-label="Selected conversation">
         {active ? <><header className="unibox__conversation-header"><button type="button" className="text-link unibox__back" onClick={() => setSelected(null)}>← All conversations</button><span className={`unibox__avatar${active.lead ? " unibox__avatar--face" : ""}`} aria-hidden="true">{active.lead ? <LeadFace id={active.lead.id} /> : initials(active.name)}</span><div><h2>{active.name}{uniboxTags(active).map((tag) => <span key={tag.label} className={`campaign-tag${tag.status ? " campaign-tag--status" : ""}`}>{tag.label}</span>)}</h2><p>{active.latest.channel === "email" ? `Email · ${active.latest.from} · ${active.latest.subject || "No subject"}` : `Text message${active.latest.from ? ` · ${formatPhone(active.latest.from)}` : ""}`}</p></div>{active.lead && <button type="button" className="quiet-button" onClick={() => onOpenLead(active.lead!.id)}>View lead</button>}</header>
@@ -2155,10 +2240,13 @@ function CallHistory({
   const [query, setQuery] = useState("");
   const [range, setRange] = useState("Last 30 days");
   const [outcome, setOutcome] = useState("All outcomes");
+  const [visibleCount, setVisibleCount] = useState(20);
+  useEffect(() => setVisibleCount(20), [view, query, range, outcome, calls.length, calls[0]?.id]);
   const isCallbacks = view === "callbacks";
   const cutoff = range === "All time" ? 0 : Date.now() - ({ "Last 7 days": 7, "Last 30 days": 30, "Last 90 days": 90 }[range] || 30) * 86_400_000;
+  const leadsById = new Map(leads.map((lead) => [lead.id, lead]));
   const entries = calls
-    .map((call) => ({ ...call, lead: leads.find((lead) => lead.id === call.leadId) }))
+    .map((call) => ({ ...call, lead: leadsById.get(call.leadId) }))
     .filter((call) => (call.lead || call.direction === "incoming") && new Date(call.at).getTime() >= cutoff)
     .filter((call) => view === "incoming" ? call.direction === "incoming" : view === "missed" ? call.direction === "incoming" && call.outcome === "Missed" : call.direction !== "incoming" && (view === "callbacks" ? call.outcome === "Callback" : view === "conversations" ? ["Interested", "Meeting booked", "Callback", "Maybe later", "Not interested"].includes(call.outcome) || Boolean(call.transcript?.length) : true))
     .filter((call) => outcome === "All outcomes" || call.outcome === outcome)
@@ -2178,13 +2266,13 @@ function CallHistory({
 
   return (
     <section className="calls-page" aria-label="Calls">
-      <header className="calls-page__header">
-        <div className="calls-page__intro"><b>Call activity</b><p>Review your calls and follow up with the right people.</p></div>
-        <div className="calls-page__actions">
-          <button className="calls-outline-button" onClick={onOpenDialer}>
+      <header className="topbar calls-page__topbar">
+        <h1>Calls</h1>
+        <div className="top-actions calls-page__actions">
+          <button className="primary-button" onClick={onOpenDialer}>
             <Phone size={15} /> Phone dialer
           </button>
-          <button className="calls-outline-button" onClick={exportCalls} disabled={!entries.length}>
+          <button className="primary-button" onClick={exportCalls} disabled={!entries.length}>
             <FileDown size={15} /> Export
           </button>
         </div>
@@ -2253,7 +2341,8 @@ function CallHistory({
         </div>
       )}
 
-      {!entries.length ? <div className="calls-empty"><p>{view === "incoming" ? "No incoming calls in this view." : view === "missed" ? "No missed calls in this view." : !calls.length ? "Your call history starts here." : isCallbacks ? "No callbacks match this view." : "No calls match this view."}</p><span>{view === "incoming" || view === "missed" ? "Incoming calls appear after the Twilio number is configured." : !calls.length ? <>Make or log a call to see its result here. <button type="button" onClick={onStartDialing}>Open leads →</button></> : <>Try another view or date range. <button type="button" onClick={() => { setQuery(""); setOutcome("All outcomes"); setRange("All time"); setView("attempts"); }}>Show all attempts →</button></>}</span></div> : <div className="call-history-list">{entries.map((call) => <article key={call.id}><div className="call-history-list__person"><span className="call-history-list__icon" aria-hidden="true"><Phone size={16} /></span><div>{call.lead ? <button type="button" className="text-link" onClick={() => onOpenLead(call.lead!.id)}><b>{leadLabel(call.lead)}</b></button> : <b>Unknown caller</b>}<small>{call.direction === "incoming" ? `Incoming · ${call.callerNumber || "Unknown number"}` : `${call.lead?.company} · ${call.lead ? formatPhone(call.lead.phone, call.lead.extension) : ""}`}</small></div></div><Status tone={call.outcome === "Missed" || call.outcome === "Do not call" || call.outcome === "Didn't connect" ? "alert" : call.outcome === "Incoming" || call.outcome === "In progress" || call.outcome === "Call ended" ? "quiet" : "good"}>{call.outcome}</Status><div className="call-history-list__details"><small>{dueLabel(call.at).text}{call.seconds ? ` · ${clockOf(call.seconds)}` : ""}</small>{call.note && <p>{call.note}</p>}{call.transcript?.length ? <details className="call-transcript"><summary>Transcript · {call.transcript.length} line{call.transcript.length === 1 ? "" : "s"}</summary>{call.transcript.map((line, index) => <p key={index} className={`is-${line.who}`}><b>{line.who === "you" ? "You" : "Them"}</b> {line.text}</p>)}</details> : null}</div></article>)}</div>}
+      {!entries.length ? <div className="calls-empty"><p>{view === "incoming" ? "No incoming calls in this view." : view === "missed" ? "No missed calls in this view." : !calls.length ? "Your call history starts here." : isCallbacks ? "No callbacks match this view." : "No calls match this view."}</p><span>{view === "incoming" || view === "missed" ? "Incoming calls appear after the Twilio number is configured." : !calls.length ? <>Make or log a call to see its result here. <button type="button" onClick={onStartDialing}>Open leads →</button></> : <>Try another view or date range. <button type="button" onClick={() => { setQuery(""); setOutcome("All outcomes"); setRange("All time"); setView("attempts"); }}>Show all attempts →</button></>}</span></div> : <div className="call-history-list">{entries.slice(0, visibleCount).map((call) => <article key={call.id}><div className="call-history-list__person"><span className="call-history-list__icon" aria-hidden="true"><Phone size={16} /></span><div>{call.lead ? <button type="button" className="text-link" onClick={() => onOpenLead(call.lead!.id)}><b>{leadLabel(call.lead)}</b></button> : <b>Unknown caller</b>}<small>{call.direction === "incoming" ? `Incoming · ${call.callerNumber || "Unknown number"}` : `${call.lead?.company} · ${call.lead ? formatPhone(call.lead.phone, call.lead.extension) : ""}`}</small></div></div><Status tone={call.outcome === "Missed" || call.outcome === "Do not call" || call.outcome === "Didn't connect" ? "alert" : call.outcome === "Incoming" || call.outcome === "In progress" || call.outcome === "Call ended" ? "quiet" : "good"}>{call.outcome}</Status><div className="call-history-list__details"><small>{dueLabel(call.at).text}{call.seconds ? ` · ${clockOf(call.seconds)}` : ""}</small>{call.note && <p>{call.note}</p>}{call.transcript?.length ? <details className="call-transcript"><summary>Transcript · {call.transcript.length} line{call.transcript.length === 1 ? "" : "s"}</summary>{call.transcript.map((line, index) => <p key={index} className={`is-${line.who}`}><b>{line.who === "you" ? "You" : "Them"}</b> {line.text}</p>)}</details> : null}</div></article>)}</div>}
+      <MoreRows remaining={entries.length - Math.min(entries.length, visibleCount)} onMore={() => setVisibleCount((count) => count + 20)} />
       </section>
     </section>
   );
@@ -2601,7 +2690,7 @@ function ZoneClocks({ leads, current, now, region, onPick, disabled }: { leads: 
 // A dial leaves one or two records (Twilio's, plus the outcome you log); records for the same lead within
 // two minutes are one call. A call counts as a conversation if any of its records is one.
 function callAttempts(calls: CallRecord[]) {
-  const attempts: { leadId: string; at: string; conversation: boolean }[] = [];
+  const attempts: { leadId: string; at: string; conversation: boolean; seconds?: number }[] = [];
   const last = new Map<string, { at: number; index: number }>();
   for (const call of [...calls].sort((left, right) => left.at.localeCompare(right.at))) {
     if (call.direction === "incoming") continue;
@@ -2609,10 +2698,11 @@ function callAttempts(calls: CallRecord[]) {
     const previous = last.get(call.leadId);
     if (previous && at - previous.at <= 120_000) {
       if (conversationOutcomes.includes(call.outcome)) attempts[previous.index].conversation = true;
+      if (typeof call.seconds === "number" && Number.isFinite(call.seconds) && call.seconds >= 0) attempts[previous.index].seconds = Math.max(attempts[previous.index].seconds ?? 0, call.seconds);
       last.set(call.leadId, { at, index: previous.index });
       continue;
     }
-    attempts.push({ leadId: call.leadId, at: call.at, conversation: conversationOutcomes.includes(call.outcome) });
+    attempts.push({ leadId: call.leadId, at: call.at, conversation: conversationOutcomes.includes(call.outcome), ...(typeof call.seconds === "number" && Number.isFinite(call.seconds) && call.seconds >= 0 ? { seconds: call.seconds } : {}) });
     last.set(call.leadId, { at, index: attempts.length - 1 });
   }
   return attempts;
@@ -2707,14 +2797,31 @@ const stageLegends: Record<string, [string, string][]> = {
 
 // Analytics: calls per day, how calls ended, and (for owners) who made them, over 7, 14 or 30 days.
 const outcomeOrder = ["Meeting booked", "Interested", "Callback", "Maybe later", "Not interested", "Voicemail", "No answer", "Busy", "Wrong number", "Do not call", "Didn't connect", "Call ended"];
-function Analytics({ calls, team, isOwner, onOpenCalls }: { calls: CallRecord[]; team: Member[]; isOwner: boolean; onOpenCalls: () => void }) {
+function Analytics({ calls, team, isOwner, campaign, onOpenCalls }: { calls: CallRecord[]; team: Member[]; isOwner: boolean; campaign: string; onOpenCalls: () => void }) {
   const [range, setRange] = useState(() => { try { return Number(localStorage.getItem("open-dialer-analytics-range")) || 14; } catch { return 14; } });
+  const [charges, setCharges] = useState<{ totals: Record<string, number>; checked: number; missing: number; remaining: number; withoutIds: number } | null>(null);
+  const [chargeError, setChargeError] = useState("");
+  const [chargeBusy, setChargeBusy] = useState(false);
+  const chargeRequest = useRef<AbortController | null>(null);
   useEffect(() => { try { localStorage.setItem("open-dialer-analytics-range", String(range)); } catch { /* private mode */ } }, [range]);
+  useEffect(() => { chargeRequest.current?.abort(); setCharges(null); setChargeError(""); setChargeBusy(false); return () => chargeRequest.current?.abort(); }, [range, campaign]);
   const today = new Date();
   const since = new Date(today.getFullYear(), today.getMonth(), today.getDate() - (range - 1)).toISOString();
   const inRange = calls.filter((call) => call.direction !== "incoming" && call.at >= since);
   const attempts = callAttempts(inRange);
   const conversations = attempts.filter((attempt) => attempt.conversation).length;
+  const timed = attempts.filter((attempt) => attempt.seconds !== undefined);
+  const timedConversations = timed.filter((attempt) => attempt.conversation);
+  const talkSeconds = timed.reduce((sum, attempt) => sum + (attempt.seconds || 0), 0);
+  const averageSeconds = timedConversations.length ? Math.round(timedConversations.reduce((sum, attempt) => sum + (attempt.seconds || 0), 0) / timedConversations.length) : null;
+  const loadCharges = async () => {
+    const controller = new AbortController();
+    chargeRequest.current = controller;
+    setChargeBusy(true); setChargeError("");
+    try { const result = await api<NonNullable<typeof charges>>(`/api/analytics/call-cost?${new URLSearchParams({ since, campaign })}`, { signal: controller.signal }); if (!controller.signal.aborted) setCharges(result); }
+    catch (error) { if (!controller.signal.aborted) setChargeError(error instanceof Error ? error.message : "Couldn't load Twilio charges."); }
+    finally { if (!controller.signal.aborted) setChargeBusy(false); }
+  };
   // How each call ended: the outcome you logged, else what Twilio reported.
   const outcomes = new Map<string, number>();
   for (const call of inRange) if (call.outcome !== "In progress") outcomes.set(call.outcome, (outcomes.get(call.outcome) || 0) + 1);
@@ -2738,7 +2845,6 @@ function Analytics({ calls, team, isOwner, onOpenCalls }: { calls: CallRecord[];
           {[7, 14, 30].map((days) => <button key={days} type="button" className={range === days ? "is-active" : ""} aria-pressed={range === days} onClick={() => setRange(days)}>{days} days</button>)}
         </div>
       </div>
-      <p className="analytics-definition">Connect rate is connects divided by call attempts. Connects are based on logged outcomes.</p>
       <CallsChart key={range} calls={calls} range={range} onOpenCalls={onOpenCalls} />
       <div className="analytics-grid">
         <section className="analytics-card">
@@ -2751,6 +2857,8 @@ function Analytics({ calls, team, isOwner, onOpenCalls }: { calls: CallRecord[];
             </ul>
           ) : <p className="analytics-empty">No call results in the last {range} days.</p>}
         </section>
+        <section className="analytics-card analytics-duration"><h2>Call time</h2><dl><div><dt>Talk time</dt><dd>{timed.length ? `${Math.floor(talkSeconds / 60).toLocaleString()} min ${String(talkSeconds % 60).padStart(2, "0")} sec` : "Not available"}</dd></div><div><dt>Average per connected call</dt><dd>{averageSeconds !== null ? `${Math.floor(averageSeconds / 60)} min ${String(averageSeconds % 60).padStart(2, "0")} sec` : "Not available"}</dd></div>{averageSeconds !== null && <div><dt>Estimated for 1,000 connects</dt><dd>{Math.round(averageSeconds * 1000 / 60).toLocaleString()} min</dd></div>}</dl><p>Duration recorded for {timed.length.toLocaleString()} of {attempts.length.toLocaleString()} calls{averageSeconds !== null ? "; estimate uses recorded connected calls" : ""}.</p></section>
+        {isOwner && <section className="analytics-card analytics-charges"><h2>Twilio call charges</h2><p>See the connectivity charges Twilio has reported for these calls.</p>{charges && <><strong>{Object.entries(charges.totals).length ? Object.entries(charges.totals).map(([currency, amount]) => new Intl.NumberFormat(undefined, { style: "currency", currency }).format(amount)).join(" · ") : "No charges available yet"}</strong><small>{charges.checked} call leg{charges.checked === 1 ? "" : "s"} checked{charges.missing ? ` · ${charges.missing} unavailable` : ""}{charges.remaining ? ` · ${charges.remaining} not checked` : ""}{charges.withoutIds ? ` · ${charges.withoutIds} records without a Twilio ID` : ""}. Excludes other Twilio services.</small></>}{chargeError && <p className="form-error" role="alert">{chargeError}</p>}<button type="button" className="quiet-button" disabled={chargeBusy} onClick={() => void loadCharges()}>{chargeBusy ? "Checking Twilio…" : charges ? "Refresh charges" : "Check Twilio charges"}</button></section>}
         {isOwner && (
           <section className="analytics-card">
             <h2>Calls by person</h2>
@@ -2845,7 +2953,7 @@ function CallsChart({ calls, range: chartDays = 14, onOpenCalls }: { calls: Call
             const totalTop = y(day.calls);
             const other = day.calls - day.conversations;
             return (
-              <g key={day.key} className={`calls-chart__day${isToday ? " is-today" : ""}${hover === index ? " is-hover" : ""}`}>
+              <g key={day.key} className={`calls-chart__day${isToday ? " is-today" : ""}${hover === index ? " is-hover" : ""}`} style={{ "--level": `${Math.round(30 + (day.calls / peak) * 70)}%` } as CSSProperties}>
                 {day.conversations > 0 && <path className="is-conversation" d={other > 0 ? `M${x},${height}V${conversationTop}H${x + bar}V${height}Z` : roundTop(x, conversationTop, height)} />}
                 {other > 0 && <path className="is-other" d={roundTop(x, totalTop, conversationTop - (day.conversations > 0 ? 2 : 0))} />}
                 {(isToday || hover === index) && day.calls > 0 && <text className="calls-chart__value" x={x + bar / 2} y={totalTop - 6}>{day.calls}</text>}
@@ -2924,7 +3032,7 @@ function DashboardBanner({ state, selected, setup, onStart, onAddLead, onGuide, 
   return (
     <section className="dash-banner" aria-label="Today">
       <div className="dash-banner__head">
-        <h1 className="dash-date">{new Intl.DateTimeFormat(undefined, { weekday: "long", day: "numeric", month: "long" }).format(now)}<span> · {new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(now)} your time</span></h1>
+        <div className="dash-banner__title"><h1>Dialer</h1><h2 className="dash-date">{new Intl.DateTimeFormat(undefined, { weekday: "long", day: "numeric", month: "long" }).format(now)}<span> · {new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(now)} your time</span></h2></div>
         <div className="dash-banner__actions">
           {setupDone < setup.total && <button className="quiet-button" onClick={onGuide}><BadgeCheck size={16} /> Setup {setupDone}/{setup.total}</button>}
           <button className="quiet-button" onClick={onAddLead}><Plus size={16} /> Add lead</button>
@@ -3013,6 +3121,8 @@ function Queue({
   // What the list shows: everything in calling order, only new leads, or callbacks (follow-ups and set call-back times).
   const [view, setView] = useState<"all" | "new" | "callbacks">(() => { try { return (localStorage.getItem("open-dialer-queue-view") as "all" | "new" | "callbacks") || "all"; } catch { return "all"; } });
   const [order, setOrder] = useState<"queue" | "inplace" | "newest" | "location">(() => { try { const saved = localStorage.getItem("open-dialer-queue-order"); return saved === "newest" || saved === "location" || saved === "inplace" ? saved : "queue"; } catch { return "queue"; } });
+  const [visibleQueue, setVisibleQueue] = useState(20);
+  useEffect(() => { setVisibleQueue(20); }, [view, order, campaign, region?.kind, region?.value]);
   const upcoming = callQueue(state.leads, state.calls, order === "inplace").filter((lead) => !region || matchesCallingRegion(lead, region));
   const calledIds = new Set(state.calls.filter((call) => call.direction !== "incoming").map((call) => call.leadId));
   // The lead auto-dial goes to after this one (same rule as nextInQueue).
@@ -3034,6 +3144,9 @@ function Queue({
   // Location: by state name, then city (from a "City" column), leads with no state last; calling order breaks ties.
   const place = (lead: Lead) => [leadState(lead)?.[1] || "\uffff", Object.entries(lead.details || {}).find(([key]) => /^(city|town)$/i.test(key.trim()))?.[1]?.trim() || "\uffff"].join("|").toLowerCase();
   const shown = order === "newest" ? [...filtered].sort((left, right) => addedAt(right) - addedAt(left)) : order === "location" ? [...filtered].sort((left, right) => place(left).localeCompare(place(right))) : view === "callbacks" ? [...filtered].sort((left, right) => (left.due || "").localeCompare(right.due || "")) : filtered;
+  const queueRows = shown.slice(0, visibleQueue);
+  const selectedRow = shown.find((lead) => lead.id === selected.id);
+  if (selectedRow && !queueRows.some((lead) => lead.id === selected.id)) queueRows.unshift(selectedRow);
   const counts = { all: upcoming.length, new: upcoming.filter((lead) => lead.status === "New" && !isCallback(lead)).length, callbacks: upcoming.filter(isCallback).length };
   const scriptCampaign = selected.campaigns?.includes(campaign) && (state.campaignSettings?.[campaign]?.script || state.campaignSettings?.[campaign]?.pdf) ? campaign : undefined;
   const script = scriptCampaign ? state.campaignSettings![scriptCampaign] : undefined;
@@ -3123,7 +3236,7 @@ function Queue({
             </select>
           </div>
           {!shown.length && <p className="call-list__empty">{region ? "No leads match this area and view. Try another view or show all areas." : view === "callbacks" ? "No callbacks waiting." : view === "new" ? "No new leads left to call." : "Nothing left to call."}</p>}
-          {shown.map((lead) => {
+          {queueRows.map((lead) => {
             const label = leadLabel(lead);
             const subtitle = leadSubtitle(lead);
             const called = calledBefore(lead, calledIds);
@@ -3152,6 +3265,7 @@ function Queue({
               </button>
             );
           })}
+          <MoreRows remaining={Math.max(0, shown.length - visibleQueue)} onMore={() => setVisibleQueue((count) => count + 20)} />
         </aside>
         <article className="call-panel">
           {selected.dnc && (
@@ -3331,12 +3445,14 @@ function LeadList({
 }) {
   const [query, setQuery] = useState("");
   const [checked, setChecked] = useState<Set<string>>(new Set());
+  const [visibleCount, setVisibleCount] = useState(20);
   const [tagName, setTagName] = useState("");
   const [filterOpen, setFilterOpen] = useState(false);
   const [sort, setSort] = useState<"newest" | "name">("newest");
   const [segment, setSegment] = useState<
     "all" | "to-call" | "try-again" | "follow-up" | "closed"
   >(initialSegment);
+  useEffect(() => setVisibleCount(20), [query, sort, segment, leads.length, leads[0]?.id]);
   const calledIds = new Set(calls.filter((call) => call.direction !== "incoming").map((call) => call.leadId));
   const groups = {
     // New splits by call history: never called vs called without reaching anyone.
@@ -3355,10 +3471,11 @@ function LeadList({
   const visibleLeads = (segment === "all" ? leads : groups[segment])
     .filter((lead) => [lead.name, lead.company, lead.role, lead.phone, lead.status, lead.note, ...Object.values(lead.details || {})].join(" ").toLowerCase().includes(query.trim().toLowerCase()))
     .sort((left, right) => sort === "name" ? leadLabel(left).localeCompare(leadLabel(right)) : 0);
+  const shownLeads = visibleLeads.slice(0, visibleCount);
   const lastCall = new Map<string, CallRecord>();
   for (const call of calls) if (!lastCall.has(call.leadId)) lastCall.set(call.leadId, call);
   const picked = visibleLeads.filter((lead) => checked.has(lead.id));
-  const allPicked = visibleLeads.length > 0 && picked.length === visibleLeads.length;
+  const allPicked = shownLeads.length > 0 && shownLeads.every((lead) => checked.has(lead.id));
   const toggle = (id: string) => setChecked((current) => { const next = new Set(current); if (next.has(id)) next.delete(id); else next.add(id); return next; });
   const tagPicked = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -3377,7 +3494,7 @@ function LeadList({
   return (
     <section className="lead-workspace">
       <section className="lead-records" aria-label="Lead list">
-      <header className="lead-records__heading"><div><h2>Lead list</h2><p>{leads.length} {leads.length === 1 ? "lead" : "leads"} · {visibleLeads.length} shown</p></div></header>
+      <header className="lead-records__heading"><div><h2>Lead list</h2><p>{leads.length} {leads.length === 1 ? "lead" : "leads"} · {shownLeads.length} shown</p></div></header>
       <div className="lead-buckets" role="group" aria-label="Lead status">
         {tabs.map((tab) => (
           <button
@@ -3456,7 +3573,7 @@ function LeadList({
           </colgroup>
           <thead>
             <tr>
-              <th scope="col"><input type="checkbox" aria-label="Select all visible leads" checked={allPicked} onChange={() => setChecked(allPicked ? new Set() : new Set(visibleLeads.map((lead) => lead.id)))} /></th>
+              <th scope="col"><input type="checkbox" aria-label="Select all visible leads" checked={allPicked} onChange={() => setChecked((current) => { const next = new Set(current); for (const lead of shownLeads) { if (allPicked) next.delete(lead.id); else next.add(lead.id); } return next; })} /></th>
               <th scope="col">Prospect</th>
               <th scope="col">Contact</th>
               <th scope="col">Status</th>
@@ -3466,7 +3583,7 @@ function LeadList({
             </tr>
           </thead>
           <tbody>
-            {visibleLeads.map((lead) => {
+            {shownLeads.map((lead) => {
               const tag = lead.dnc ? "do not call" : lead.due && !["Unscheduled", "Won", "Lost", "Follow up"].includes(lead.due) ? `next: ${lead.due.replace("T", " ")}` : lead.status.toLowerCase();
               const statusLabel = lead.dnc ? "DNC" : lead.status;
               const latest = lastCall.get(lead.id);
@@ -3522,7 +3639,8 @@ function LeadList({
         )}
       </div>
       <footer className="lead-pagination">
-        <span>Showing <b>{visibleLeads.length}</b> {visibleLeads.length === 1 ? "lead" : "leads"}</span>
+        <span>Showing <b>{shownLeads.length}</b> of {visibleLeads.length} leads</span>
+        <MoreRows remaining={visibleLeads.length - shownLeads.length} onMore={() => setVisibleCount((count) => count + 20)} />
       </footer>
       </section>
     </section>
@@ -3563,6 +3681,8 @@ function FollowUps({
   onToggle: (lead: Lead, done: boolean) => void;
   onSelect: (id: string) => void;
 }) {
+  const [taskLimits, setTaskLimits] = useState<Record<string, number>>({});
+  const moreTasks = (key: string) => setTaskLimits((limits) => ({ ...limits, [key]: (limits[key] || 20) + 20 }));
   const leadOption = (lead: Lead) => `${leadLabel(lead)} · ${lead.company}`;
   const [addOpen, setAddOpen] = useState(() => { try { return localStorage.getItem("open-dialer-task-add") !== "folded"; } catch { return true; } });
   const toggleAdd = () => setAddOpen((open) => { try { localStorage.setItem("open-dialer-task-add", open ? "folded" : "open"); } catch {} return !open; });
@@ -3615,28 +3735,29 @@ function FollowUps({
           {addOpen && (
             <form className="task-add" onSubmit={(event) => void quickAdd(event)}>
               <input value={title} onChange={(event) => setTitle(event.target.value)} placeholder="Add a task" aria-label="Task" maxLength={200} required />
-              <input type="datetime-local" value={due} onChange={(event) => setDue(event.target.value)} aria-label="Due (optional)" />
+              <TaskDuePicker value={due} onChange={setDue} />
               <input value={leadText} onChange={(event) => setLeadText(event.target.value)} placeholder="Lead (optional)" aria-label="Lead (optional)" list="task-lead-options" autoComplete="off" />
               <datalist id="task-lead-options">{allLeads.map((lead) => <option key={lead.id} value={leadOption(lead)} />)}</datalist>
               <button type="submit" className="primary-button" disabled={!title.trim()}><Plus size={16} aria-hidden="true" /> Add</button>
               {formError && <p className="form-error" role="alert">{formError}</p>}
             </form>
           )}
-          {mine.map((task) => {
+          {mine.slice(0, taskLimits.mine || 20).map((task) => {
             const lead = task.leadId ? leadById.get(task.leadId) : undefined;
             const when = task.due ? dueLabel(task.due) : null;
             return (
               <article className="task-item" key={task.id}>
-                <input type="checkbox" checked={false} onChange={() => onChangeTask(task, { done: true })} aria-label={`Mark "${task.title}" done`} />
                 <button type="button" className="task-item__body" onClick={() => onOpenTask(task)}>
                   <b>{task.title}</b>
                   {lead && <small>{leadOption(lead)}</small>}
                 </button>
                 {when ? <span className={`task-item__due${when.overdue ? " is-overdue" : ""}`}><CalendarClock size={16} aria-hidden="true" />{when.text}</span> : <span />}
                 <button type="button" className="icon-button" onClick={() => onChangeTask(task, "delete")} aria-label={`Delete "${task.title}"`}><Trash2 size={16} /></button>
+                <CompletingCheckbox onDone={() => onChangeTask(task, { done: true })} label={`Mark "${task.title}" done`} />
               </article>
             );
           })}
+          <MoreRows remaining={Math.max(0, mine.length - (taskLimits.mine || 20))} onMore={() => moreTasks("mine")} />
           {groups.map((group) => {
             const overdue = group.leads.filter((lead) => dueLabel(lead.due).overdue).length;
             const next = group.leads.find((lead) => /^\d{4}-/.test(lead.due));
@@ -3648,11 +3769,10 @@ function FollowUps({
                   <span className={`task-item__due${overdue ? " is-overdue" : ""}`}>{overdue ? `${overdue} overdue` : next ? `Next: ${dueLabel(next.due).text}` : ""}</span>
                   <ChevronRight size={18} aria-hidden="true" className="task-group__chevron" />
                 </summary>
-                {group.leads.map((lead) => {
+                {group.leads.slice(0, taskLimits[group.key] || 20).map((lead) => {
                   const when = dueLabel(lead.due);
                   return (
                     <article className="task-item" key={lead.id}>
-                      <input type="checkbox" checked={false} onChange={() => onToggle(lead, true)} aria-label={`Mark ${leadLabel(lead)} done`} />
                       <button type="button" className="task-item__body" onClick={() => onSelect(lead.id)}>
                         <b>{leadLabel(lead)}</b>
                         <small>{[leadSubtitle(lead), realNote(lead)].filter(Boolean).join(" · ")}</small>
@@ -3660,9 +3780,11 @@ function FollowUps({
                       </button>
                       <span className={`task-item__due${when.overdue ? " is-overdue" : ""}`}><CalendarClock size={16} aria-hidden="true" />{when.text}</span>
                       <button type="button" className="icon-button" onClick={() => onSelect(lead.id)} aria-label={`Open ${leadLabel(lead)}`}><ChevronRight size={18} /></button>
+                      <CompletingCheckbox onDone={() => onToggle(lead, true)} label={`Mark ${leadLabel(lead)} done`} />
                     </article>
                   );
                 })}
+                <MoreRows remaining={Math.max(0, group.leads.length - (taskLimits[group.key] || 20))} onMore={() => moreTasks(group.key)} />
               </details>
             );
           })}
@@ -3673,11 +3795,11 @@ function FollowUps({
         <header><h2>Done recently</h2><span>{finished.length}</span></header>
         {finished.map((item) => (
           <article className="task-done" key={item.key}>
-            <input type="checkbox" checked onChange={item.undo} aria-label={`Undo ${item.label}`} />
             <span>
               <b>{item.label}</b>
               <small>Done {dueLabel(item.at).text}</small>
             </span>
+            <input type="checkbox" checked onChange={item.undo} aria-label={`Undo ${item.label}`} />
           </article>
         ))}
         {!finished.length && <p className="tasks-done__empty">Checked-off tasks land here.</p>}
@@ -4544,11 +4666,13 @@ function RecorderDialog({ campaigns, settings, defaultCampaign, onClose, onSaved
 // The voicemail vault: every recording once, reusable in any campaign.
 // Voicemails for the whole workspace. Each one is tagged with the campaigns it's for and says what's in it, so you can
 // find and pick one without listening again. Tags only organize; automations decide where a recording is dropped.
-function VoicemailsPage({ vault, automations, settings, campaigns, defaultCampaign, onRefresh, onNotice }: { vault: Recording[]; automations: Automation[]; settings: Record<string, CampaignSettings>; campaigns: string[]; defaultCampaign: string; onRefresh: () => Promise<unknown>; onNotice: (message: string) => void }) {
+function VoicemailsPage({ actionHost, vault, automations, settings, campaigns, defaultCampaign, onRefresh, onNotice }: { actionHost: HTMLElement | null; vault: Recording[]; automations: Automation[]; settings: Record<string, CampaignSettings>; campaigns: string[]; defaultCampaign: string; onRefresh: () => Promise<unknown>; onNotice: (message: string) => void }) {
   const [recording, setRecording] = useState(false);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [filter, setFilter] = useState("");
+  const [visibleVault, setVisibleVault] = useState(20);
+  useEffect(() => { setVisibleVault(20); }, [filter]);
   const [editing, setEditing] = useState<{ id: string; campaigns: string[]; says: string } | null>(null);
   const usedIn = (id: string) => automations.filter((item) => flowSteps(item).some((step) => step.type === "play" && step.recordingId === id)).map((item) => item.name);
   const act = async (work: () => Promise<unknown>, message: string) => {
@@ -4559,10 +4683,7 @@ function VoicemailsPage({ vault, automations, settings, campaigns, defaultCampai
   const tags = campaigns.filter((name) => vault.some((item) => item.campaigns?.includes(name)));
   return (
     <section className="campaigns-page">
-      <div className="campaigns-head">
-        <p>Your recorded voicemails. Record once, tag the campaigns it's for, then pick it in any automation.</p>
-        <div className="campaigns-head__actions"><button type="button" className="primary-button" onClick={() => setRecording(true)}><Mic size={16} aria-hidden="true" /> New voicemail</button></div>
-      </div>
+      {actionHost && createPortal(<button type="button" className="primary-button" onClick={() => setRecording(true)}><Mic size={16} aria-hidden="true" /> New voicemail</button>, actionHost)}
       {vault.length > 0 && (tags.length > 0 || vault.some((item) => !item.campaigns?.length)) && (
         <div className="call-list__views vault-filter" role="group" aria-label="Show voicemails for">
           <button type="button" className={!filter ? "is-active" : ""} aria-pressed={!filter} onClick={() => setFilter("")}>All <small>{vault.length}</small></button>
@@ -4573,7 +4694,7 @@ function VoicemailsPage({ vault, automations, settings, campaigns, defaultCampai
       {!vault.length && <div className="vault-welcome"><span className="vault-welcome__icon" aria-hidden="true"><Mic size={24} /></span><div><h2>Your voice, ready when you need it</h2><p>Record a voicemail or upload an MP3, then use it in your automations.</p><button type="button" className="quiet-button" onClick={() => setRecording(true)}>Create your first voicemail <ArrowRight size={16} aria-hidden="true" /></button></div></div>}
       {vault.length > 0 && !shown.length && <p className="empty-state">No voicemails match this campaign. Choose another filter to see your recordings.</p>}
       <div className="vault-list">
-        {shown.map((item) => {
+        {shown.slice(0, visibleVault).map((item) => {
           const used = usedIn(item.id);
           return (
             <article className="vault-item" key={item.id}>
@@ -4605,6 +4726,7 @@ function VoicemailsPage({ vault, automations, settings, campaigns, defaultCampai
           );
         })}
       </div>
+      <MoreRows remaining={Math.max(0, shown.length - visibleVault)} onMore={() => setVisibleVault((count) => count + 20)} />
       {recording && <RecorderDialog campaigns={campaigns} settings={settings} defaultCampaign={defaultCampaign} onClose={() => setRecording(false)} onSaved={async (message) => { setRecording(false); await onRefresh(); onNotice(message); }} />}
     </section>
   );
@@ -4752,6 +4874,31 @@ function PdfViewer({ campaign, name, onClose }: { campaign: string; name: string
   );
 }
 
+function TaskDuePicker({ value, onChange, name }: { value: string; onChange: (value: string) => void; name?: string }) {
+  const [open, setOpen] = useState(false);
+  const [month, setMonth] = useState(() => { const d = value ? localInputDate(value.slice(0, 10)) : new Date(); return new Date(d.getFullYear(), d.getMonth(), 1); });
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const outside = (event: PointerEvent) => { if (!ref.current?.contains(event.target as Node)) setOpen(false); };
+    const escape = (event: globalThis.KeyboardEvent) => { if (event.key === "Escape") { event.stopPropagation(); setOpen(false); } };
+    document.addEventListener("pointerdown", outside); document.addEventListener("keydown", escape);
+    return () => { document.removeEventListener("pointerdown", outside); document.removeEventListener("keydown", escape); };
+  }, [open]);
+  const selected = value.slice(0, 10);
+  const days = new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate();
+  const weekdays = Array.from({ length: 7 }, (_, day) => new Date(2023, 0, day + 1).toLocaleDateString(undefined, { weekday: "short" }));
+  return <div className="dashboard-dates task-due-picker" ref={ref}>
+    {name && <input type="hidden" name={name} value={value} />}
+    <button type="button" className="quiet-button task-due-picker__trigger" aria-label="Due date and time" aria-expanded={open} onClick={() => { if (!open) { const d = value ? localInputDate(selected) : new Date(); setMonth(new Date(d.getFullYear(), d.getMonth(), 1)); } setOpen(!open); }}><CalendarDays size={16} aria-hidden="true" />{value ? new Date(value).toLocaleString(undefined, { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" }) : "Choose due date"}</button>
+    {open && <div className="dashboard-dates__panel task-due-picker__panel" role="dialog" aria-label="Choose a due date">
+      <div className="dashboard-dates__calendar"><div className="dashboard-dates__heading"><button type="button" aria-label="Previous month" onClick={() => setMonth(new Date(month.getFullYear(), month.getMonth() - 1, 1))}><ChevronLeft size={16} /></button><b>{month.toLocaleDateString(undefined, { month: "long", year: "numeric" })}</b><button type="button" aria-label="Next month" onClick={() => setMonth(new Date(month.getFullYear(), month.getMonth() + 1, 1))}><ChevronRight size={16} /></button></div>
+        <div className="dashboard-dates__grid">{weekdays.map((day, i) => <span key={i} aria-hidden="true">{day.slice(0, 2)}</span>)}{Array.from({ length: month.getDay() }, (_, i) => <span key={`blank-${i}`} />)}{Array.from({ length: days }, (_, i) => { const date = new Date(month.getFullYear(), month.getMonth(), i + 1); const day = dateInputValue(date); return <button type="button" key={day} aria-label={date.toLocaleDateString(undefined, { weekday: "long", year: "numeric", month: "long", day: "numeric" })} aria-pressed={selected === day} className={selected === day ? "is-range-edge" : ""} onClick={() => onChange(`${day}T${value.slice(11, 16) || "09:00"}`)}>{i + 1}</button>; })}</div>
+        <div className="task-due-picker__actions"><label>Time <input type="time" value={value.slice(11, 16) || "09:00"} disabled={!selected} onChange={(event) => { if (selected && event.target.value) onChange(`${selected}T${event.target.value}`); }} /></label><button type="button" className="text-link" onClick={() => { onChange(""); setOpen(false); }}>Clear</button><button type="button" className="quiet-button" onClick={() => setOpen(false)}>Done</button></div>
+      </div>
+    </div>}
+  </div>;
+}
 // Add, view and edit one task. Details live here and stay out of the list.
 function TaskDialog({ task, leadId, leads, onSave, onDelete, onOpenLead, onClose }: { task?: Task; leadId?: string; leads: Lead[]; onSave: (fields: TaskFields, task?: Task) => Promise<void>; onDelete: (task: Task) => void; onOpenLead: (id: string) => void; onClose: () => void }) {
   const leadOption = (lead: Lead) => `${leadLabel(lead)} · ${lead.company}`;
@@ -4759,6 +4906,7 @@ function TaskDialog({ task, leadId, leads, onSave, onDelete, onOpenLead, onClose
   const linked = linkedId ? leads.find((lead) => lead.id === linkedId) : undefined;
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [due, setDue] = useState(/^\d{4}-\d{2}-\d{2}T/.test(task?.due || "") ? task!.due : "");
   useEffect(() => {
     const close = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
     window.addEventListener("keydown", close);
@@ -4787,7 +4935,7 @@ function TaskDialog({ task, leadId, leads, onSave, onDelete, onOpenLead, onClose
         {error && <p className="form-error" role="alert">{error}</p>}
         <label>What to do<input name="title" defaultValue={task?.title} placeholder="Email Andrea Lilley the NC math sample" maxLength={200} required autoFocus={!task} /></label>
         <label>Details<textarea name="details" defaultValue={task?.details} placeholder="Anything you need to remember: what was promised, links, who to ask for" rows={5} maxLength={4000} /></label>
-        <label>Due<input name="due" type="datetime-local" defaultValue={/^\d{4}-\d{2}-\d{2}T/.test(task?.due || "") ? task!.due : ""} /></label>
+        <div className="task-dialog__due"><span>Due</span><TaskDuePicker name="due" value={due} onChange={setDue} /></div>
         <label>Lead<input name="lead" defaultValue={linked ? leadOption(linked) : ""} placeholder="Optional. Start typing a name or district" list="task-dialog-leads" autoComplete="off" /></label>
         <datalist id="task-dialog-leads">{leads.map((lead) => <option key={lead.id} value={leadOption(lead)} />)}</datalist>
         <div className="task-dialog__actions">
@@ -4817,18 +4965,15 @@ function Pipeline({
   onAddTask: (lead: Lead) => void;
   settings: Record<string, CampaignSettings>;
 }) {
+  const [stageLimits, setStageLimits] = useState<Record<string, number>>({});
+  useEffect(() => { setStageLimits({}); }, [leads.length, leads[0]?.id]);
   const [dragging, setDragging] = useState<string | null>(null);
   const boardRef = useRef<HTMLDivElement>(null);
   const [peekId, setPeekId] = useState<string | null>(null);
   const peek = leads.find((lead) => lead.id === peekId);
   const [over, setOver] = useState<string | null>(null);
-  const won = leads.filter((lead) => lead.status === "Won").reduce((sum, lead) => sum + dealValue(lead, settings), 0);
   return (
     <section className="pipeline-page">
-      <header className="pipeline-header">
-        <p>Drag a lead to another stage, or open its details to change the stage. Logging a call moves it for you.</p>
-        <div><strong>{leads.filter((lead) => lead.status === "Won").length} won</strong><small>{won ? `$${won.toLocaleString()} in deals` : `${leads.filter(inQueue).length} still open`}</small></div>
-      </header>
       <nav className="pipeline-stage-nav" aria-label="Jump to pipeline stage"><span>Jump to</span>{leadStages.map((stage, index) => <button type="button" key={stage} onClick={() => boardRef.current?.children[index]?.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "nearest", inline: "start" })}>{stage}</button>)}</nav>
       <div className="pipeline-board" ref={boardRef}>
         {leadStages.map((stage) => {
@@ -4851,7 +4996,7 @@ function Pipeline({
                 <p className="stage-legend" aria-label={`${stage} legend`}>{stageLegends[stage].map(([tone, label]) => <span key={label}><Dots tones={[tone]} />{label}</span>)}</p>
               </header>
               <div className="pipeline-cards">
-                {items.map((lead) => (
+                {items.slice(0, stageLimits[stage] || 20).map((lead) => (
                   <article
                     key={lead.id}
                     className={`pipeline-card${dragging === lead.id ? " is-dragging" : ""}`}
@@ -4871,6 +5016,7 @@ function Pipeline({
                     {lead.campaigns?.length ? <span className="pipeline-card__meta">{lead.campaigns.join(", ")}</span> : null}
                   </article>
                 ))}
+                <MoreRows remaining={Math.max(0, items.length - (stageLimits[stage] || 20))} onMore={() => setStageLimits((limits) => ({ ...limits, [stage]: (limits[stage] || 20) + 20 }))} />
                 {!items.length && <p className="pipeline-empty">Drop a lead here</p>}
               </div>
             </section>
@@ -4887,21 +5033,15 @@ function allCampaigns(leads: Lead[], settings: Record<string, CampaignSettings>)
   return [...new Set([...campaignsOf(leads), ...Object.keys(settings)])].sort((left, right) => left.localeCompare(right));
 }
 
-function Campaigns({ leads, onStart, onView, onStage, onImport, settings, onScript }: { leads: Lead[]; onStart: (name: string) => void; onView: (name: string) => void; onStage: (name: string) => void; onImport: (name?: string) => void; settings: Record<string, CampaignSettings>; onScript: (name: string) => void }) {
+function Campaigns({ leads, selected, onPick, onStart, onView, onStage, onImport, settings, onScript }: { leads: Lead[]; selected: string; onPick: (name: string) => void; onStart: (name: string) => void; onView: (name: string) => void; onStage: (name: string) => void; onImport: (name?: string) => void; settings: Record<string, CampaignSettings>; onScript: (name: string) => void }) {
   const names = allCampaigns(leads, settings);
+  const [visibleCount, setVisibleCount] = useState(20);
   const untagged = leads.filter((lead) => !lead.campaigns?.length).length;
   return (
     <section className="campaigns-page">
-      <div className="campaigns-head">
-        <p>Start a campaign with its script, then import its leads. Pick a campaign to call only its leads.</p>
-        <div className="campaigns-head__actions">
-          <button type="button" className="quiet-button" onClick={() => onImport()}><FileUp size={16} aria-hidden="true" /> Import into a campaign</button>
-          <button type="button" data-tour="new-campaign" className={names.length ? "quiet-button" : "primary-button"} onClick={() => onScript("")}><Plus size={16} aria-hidden="true" /> New campaign</button>
-        </div>
-      </div>
       {!names.length && <div className="empty-state">No campaigns yet. Start one with New campaign, or import a CSV and give it a campaign name.</div>}
       <div className="campaign-list">
-        {names.map((name) => {
+        {names.slice(0, visibleCount).map((name) => {
           const items = leads.filter((lead) => lead.campaigns?.includes(name));
           const toCall = items.filter(inQueue).length;
           return (
@@ -4915,6 +5055,7 @@ function Campaigns({ leads, onStart, onView, onStage, onImport, settings, onScri
                 {leadStages.map((stage) => <div key={stage}><dt><button type="button" className="stretch-link" onClick={() => onStage(name)} title={`Open ${name} on the pipeline`}><Dots tones={[campaignStageTone[stage]]} />{stage === "Meeting booked" ? "Meetings" : stage}</button></dt><dd>{items.filter((lead) => lead.status === stage).length}</dd></div>)}
               </dl>
               <div className="campaign-card__actions">
+                <button type="button" className="text-link" aria-pressed={selected === name} onClick={() => onPick(name)}>{selected === name ? "Selected" : "Select campaign"}</button>
                 <button type="button" className="text-link" data-tour="campaign-settings" onClick={() => onScript(name)}><SlidersHorizontal size={14} aria-hidden="true" /> Settings</button>
                 {items.length ? <button type="button" className="text-link" onClick={() => onView(name)}>View leads</button> : null}
                 {items.length
@@ -4925,6 +5066,7 @@ function Campaigns({ leads, onStart, onView, onStage, onImport, settings, onScri
           );
         })}
       </div>
+      <MoreRows remaining={Math.max(0, names.length - visibleCount)} onMore={() => setVisibleCount((count) => count + 20)} />
       {untagged > 0 && names.length > 0 && <p className="campaigns-note">{untagged} lead{untagged === 1 ? " isn't" : "s aren't"} in a campaign. Add one when you edit a lead, or import the CSV again into a campaign.</p>}
     </section>
   );
@@ -5002,7 +5144,6 @@ function ScriptsPage({ leads, calls, settings, campaign, onPick, onEdit, onChang
   };
   return (
     <section className="scripts-page">
-      <p className="scripts-page__lede">Choose the script to use when calling. Performance comes from logged outcomes.</p>
       {!all.length && <div className="empty-state">No campaigns yet. Start one on the Campaigns page.</div>}
       {all.length > 0 && <div>
       {!names.length && <PickCampaign title="Scripts belong to one campaign" body="Pick the campaign whose scripts you want to see, add to or switch. The sidebar switches to it too." campaigns={all} detail={(name) => { const count = campaignScripts(settings[name] || {}).length; return `${count} script${count === 1 ? "" : "s"}`; }} onPick={onPick} />}
@@ -5133,8 +5274,9 @@ function AutomationExport({ item }: { item: Automation }) {
 
 // The Automations page: every automation in the workspace. New ones start by picking a trigger, then open on the
 // canvas, where the trigger node says which campaigns it listens to.
-function AutomationsPage({ automations, leads, settings, vault, onRefresh, onOpenVault }: { automations: Automation[]; leads: Lead[]; settings: Record<string, CampaignSettings>; vault: Recording[]; onRefresh: () => Promise<unknown>; onOpenVault: () => void }) {
+function AutomationsPage({ actionHost, automations, leads, settings, vault, onRefresh, onOpenVault }: { actionHost: HTMLElement | null; automations: Automation[]; leads: Lead[]; settings: Record<string, CampaignSettings>; vault: Recording[]; onRefresh: () => Promise<unknown>; onOpenVault: () => void }) {
   const [openId, setOpenId] = useState<string | null>(null);
+  const [visibleAutomations, setVisibleAutomations] = useState(20);
   // A new automation opens at once, before the save comes back.
   const [created, setCreated] = useState<Automation | null>(null);
   const [picking, setPicking] = useState(false);
@@ -5172,14 +5314,11 @@ function AutomationsPage({ automations, leads, settings, vault, onRefresh, onOpe
   }
   return (
     <section className="flow-page">
-      <div className="campaigns-head">
-        <p>Choose what starts an automation, then build its steps. New automations stay off until you turn them on.</p>
-        <div className="campaigns-head__actions"><button type="button" className="quiet-button" disabled={saving || ["Example · Friendly opening reminder", "Example · Follow up after no answer"].every((name) => list.some((item) => item.name === name)) || list.length >= 50} onClick={() => { const missing = exampleAutomations().filter((example) => !list.some((item) => item.name === example.name)); if (list.length + missing.length > 50) return setError("There isn't room for both examples. Remove an automation first."); void save([...list, ...missing]); }}>Add examples</button><button type="button" className="primary-button" onClick={() => setPicking(true)}><Plus size={16} aria-hidden="true" /> New automation</button></div>
-      </div>
+      {actionHost && createPortal(<button type="button" className="primary-button" onClick={() => setPicking(true)}><Plus size={16} aria-hidden="true" /> New automation</button>, actionHost)}
       {error && <p className="form-error" role="alert">{error}</p>}
       {list.length ? (
         <div className="automation-list">
-          {list.map((item) => {
+          {list.slice(0, visibleAutomations).map((item) => {
             const Icon = triggerInfo[item.trigger].icon;
             return (
               <article className={`automation-row${item.on ? "" : " is-off"}`} key={item.id}>
@@ -5195,6 +5334,7 @@ function AutomationsPage({ automations, leads, settings, vault, onRefresh, onOpe
               </article>
             );
           })}
+          <MoreRows remaining={Math.max(0, list.length - visibleAutomations)} onMore={() => setVisibleAutomations((count) => count + 20)} />
         </div>
       ) : (
         <button type="button" className="flow-empty" onClick={() => setPicking(true)}>
@@ -5513,7 +5653,7 @@ function weatherWords(code: number) {
   if (code <= 86) return "Snow showers";
   return "Thunderstorms";
 }
-// The three states with the most callable leads, using each state's most common known city.
+// States with callable leads, using each state's most common known city.
 function leadsPlaces(leads: Lead[]) {
   const places = new Map<string, { state: [string, string, string]; count: number; cities: Map<string, { name: string; count: number; zones: Set<string> }>; zones: Set<string> }>();
   for (const lead of leads) {
@@ -5532,7 +5672,7 @@ function leadsPlaces(leads: Lead[]) {
     }
     places.set(state[0], place);
   }
-  return [...places.values()].sort((a, b) => b.count - a.count || a.state[1].localeCompare(b.state[1])).slice(0, 3).map((place) => {
+  return [...places.values()].sort((a, b) => b.count - a.count || a.state[1].localeCompare(b.state[1])).map((place) => {
     const city = [...place.cities.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))[0];
     const splitZones = ["AK", "FL", "ID", "IN", "KS", "KY", "MI", "NE", "ND", "OR", "SD", "TN", "TX"];
     const zones = city ? city.zones : place.zones;
@@ -5600,28 +5740,97 @@ function WeatherLocation({ place, now }: { place: ReturnType<typeof leadsPlaces>
 function WeatherCard({ leads }: { leads: Lead[] }) {
   const places = leadsPlaces(leads);
   const [now, setNow] = useState(() => new Date());
+  const [showAll, setShowAll] = useState(false);
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => { if (showAll && dialog.current && !dialog.current.open) dialog.current.showModal(); }, [showAll]);
   useEffect(() => { const timer = window.setInterval(() => setNow(new Date()), 30_000); return () => window.clearInterval(timer); }, []);
   if (!places.length) return null;
   return (
     <section className="analytics-card home-weather">
       <div className="home-weather__heading"><h2>Lead weather &amp; time</h2><span>Right now</span></div>
       <p className="home-weather__hint">Where most of your leads are · °F</p>
-      <ul className="home-weather__places">{places.map((place) => <WeatherLocation key={place.key} place={place} now={now} />)}</ul>
+      <ul className="home-weather__places">{places.slice(0, 4).map((place) => <WeatherLocation key={place.key} place={place} now={now} />)}</ul>
+      {places.length > 4 && <button type="button" className="text-link home-weather__more" onClick={() => setShowAll(true)}>See all {places.length} locations <ArrowRight size={14} aria-hidden="true" /></button>}
+      <dialog ref={dialog} className="modal-card home-weather-dialog" aria-labelledby="weather-dialog-title" onClose={() => setShowAll(false)}>
+        <button type="button" className="close-button" aria-label="Close" onClick={() => dialog.current?.close()}><X /></button>
+        <h2 id="weather-dialog-title">Lead weather &amp; time</h2>
+        <p className="home-weather__hint">Where most of your leads are · °F</p>
+        {showAll && <ul className="home-weather__places">{places.map((place) => <WeatherLocation key={place.key} place={place} now={now} />)}</ul>}
+      </dialog>
     </section>
   );
 }
 
+function DashboardSearch({ leads, onOpen }: { leads: Lead[]; onOpen: (lead: Lead) => void }) {
+  const [search, setSearch] = useState("");
+  const searchTerm = search.trim().toLocaleLowerCase();
+  const matches = searchTerm ? leads.filter((lead) => [lead.name, lead.company, lead.phone].some((text) => text?.toLocaleLowerCase().includes(searchTerm))).slice(0, 8) : [];
+  const openSearchResult = (lead: Lead) => { setSearch(""); onOpen(lead); };
+  return (<form className="home-search" role="search" onSubmit={(event) => { event.preventDefault(); if (matches[0]) openSearchResult(matches[0]); }}><label><Search size={16} aria-hidden="true" /><input aria-label="Search leads and deals" aria-expanded={Boolean(searchTerm)} aria-controls="home-search-results" placeholder="Search leads and deals" value={search} onChange={(event) => setSearch(event.target.value)} onKeyDown={(event) => { if (event.key === "Escape") setSearch(""); }} /></label>{searchTerm && <div className="home-search__results" id="home-search-results" aria-live="polite">{matches.length ? matches.map((lead) => <button key={lead.id} type="button" onClick={() => openSearchResult(lead)}><span><b>{leadLabel(lead)}</b><small>{lead.company && lead.company !== leadLabel(lead) ? `${lead.company} · ` : ""}{lead.status}</small></span><ArrowRight size={15} aria-hidden="true" /></button>) : <p>No matching leads or deals.</p>}</div>}</form>);
+}
+
 // The Dashboard: how today and this month are going, at a glance.
+function dateInputValue(date: Date) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+function localInputDate(value: string) {
+  const [year, month, day] = value.split("-").map(Number);
+  return new Date(year, month - 1, day);
+}
+function DashboardDatePicker({ period, label, from, to, onPreset, onCustom }: { period: DashboardPeriod; label: string; from: string; to: string; onPreset: (period: DashboardPeriod) => void; onCustom: (from: string, to: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const [first, setFirst] = useState<string | null>(null);
+  const [month, setMonth] = useState(() => { const date = new Date(); return new Date(date.getFullYear(), date.getMonth(), 1); });
+  const ref = useRef<HTMLDivElement>(null);
+  const today = dateInputValue(new Date());
+  useEffect(() => {
+    if (!open) return;
+    const outside = (event: PointerEvent) => { if (!ref.current?.contains(event.target as Node)) setOpen(false); };
+    const escape = (event: globalThis.KeyboardEvent) => { if (event.key === "Escape") { setOpen(false); ref.current?.querySelector<HTMLButtonElement>("button")?.focus(); } };
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("keydown", escape);
+    return () => { document.removeEventListener("pointerdown", outside); document.removeEventListener("keydown", escape); };
+  }, [open]);
+  const firstDay = month.getDay();
+  const days = new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate();
+  const weekdayNames = Array.from({ length: 7 }, (_, day) => new Date(2023, 0, 1 + day).toLocaleDateString(undefined, { weekday: "short" }));
+  const selectDay = (value: string) => {
+    if (!first) { setFirst(value); return; }
+    onCustom(value < first ? value : first, value < first ? first : value);
+    setFirst(null);
+    setOpen(false);
+  };
+  return <div className="dashboard-dates" ref={ref}>
+    <button type="button" className="quiet-button dashboard-dates__trigger" aria-label={`Date range: ${label}`} aria-expanded={open} onClick={() => { if (!open) { const date = period === "custom" ? localInputDate(to) : new Date(); setMonth(new Date(date.getFullYear(), date.getMonth(), 1)); setFirst(null); } setOpen(!open); }}><CalendarDays size={16} aria-hidden="true" /><span>{label}</span><ChevronDown size={15} aria-hidden="true" /></button>
+    {open && <div className="dashboard-dates__panel" role="dialog" aria-label="Choose a date range">
+      <div className="dashboard-dates__presets" aria-label="Quick ranges">{dashboardPeriods.filter(([value]) => value !== "custom").map(([value, text]) => <button type="button" key={value} className={period === value ? "is-active" : ""} onClick={() => { onPreset(value); setOpen(false); }}>{text}</button>)}</div>
+      <div className="dashboard-dates__calendar">
+        <div className="dashboard-dates__heading"><button type="button" aria-label="Previous month" onClick={() => setMonth(new Date(month.getFullYear(), month.getMonth() - 1, 1))}><ChevronLeft size={16} /></button><b>{month.toLocaleDateString(undefined, { month: "long", year: "numeric" })}</b><button type="button" aria-label="Next month" disabled={month.getFullYear() === new Date().getFullYear() && month.getMonth() === new Date().getMonth()} onClick={() => setMonth(new Date(month.getFullYear(), month.getMonth() + 1, 1))}><ChevronRight size={16} /></button></div>
+        <p aria-live="polite">{first ? "Choose an end date" : "Choose a start and end date"}</p>
+        <div className="dashboard-dates__grid">{weekdayNames.map((day, index) => <span key={index} aria-hidden="true">{day.slice(0, 2)}</span>)}{Array.from({ length: firstDay }, (_, index) => <span key={`blank-${index}`} />)}{Array.from({ length: days }, (_, index) => {
+          const date = new Date(month.getFullYear(), month.getMonth(), index + 1);
+          const value = dateInputValue(date);
+          const selected = first ? value === first : period === "custom" && value >= from && value <= to;
+          const edge = first ? value === first : period === "custom" && (value === from || value === to);
+          return <button type="button" key={value} disabled={value > today} aria-label={date.toLocaleDateString(undefined, { weekday: "long", year: "numeric", month: "long", day: "numeric" })} aria-pressed={selected} className={`${selected ? "is-in-range" : ""}${edge ? " is-range-edge" : ""}`} onClick={() => selectDay(value)}>{index + 1}</button>;
+        })}</div>
+      </div>
+    </div>}
+  </div>;
+}
 function Home({ state, all, followUps, onOpenLead, onStart, onGo }: { state: State; all: State; followUps: Lead[]; onOpenLead: (id: string) => void; onStart: (campaign: string) => void; onGo: (screen: Screen) => void }) {
+  const [period, setPeriod] = useState<DashboardPeriod>("30days");
+  const [customFrom, setCustomFrom] = useState(() => dateInputValue(dashboardPeriodStart("30days", new Date())));
+  const [customTo, setCustomTo] = useState(() => dateInputValue(new Date()));
   const now = new Date();
   const dayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const dayEnd = dayStart.getTime() + 86_400_000;
   const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
   const settings = all.campaignSettings || {};
-  const totals = (since: Date) => {
-    const calls = state.calls.filter((call) => new Date(call.at) >= since);
+  const totals = (since: Date, until = now) => {
+    const calls = state.calls.filter((call) => new Date(call.at) >= since && new Date(call.at) <= until);
     const attempts = callAttempts(calls);
-    const won = state.leads.filter((lead) => lead.status === "Won" && lead.wonAt && new Date(lead.wonAt) >= since);
+    const won = state.leads.filter((lead) => lead.status === "Won" && lead.wonAt && new Date(lead.wonAt) >= since && new Date(lead.wonAt) <= until);
     return {
       calls: attempts.length,
       conversations: attempts.filter((attempt) => attempt.conversation).length,
@@ -5632,19 +5841,53 @@ function Home({ state, all, followUps, onOpenLead, onStart, onGo }: { state: Sta
   };
   const today = totals(dayStart);
   const month = totals(monthStart);
-  const wonUndated = state.leads.some((lead) => lead.status === "Won" && !lead.wonAt);
+  const periodStart = dashboardPeriodStart(period, now, localInputDate(customFrom));
+  const customEnd = localInputDate(customTo);
+  customEnd.setDate(customEnd.getDate() + 1);
+  const periodEnd = period === "custom" ? new Date(Math.min(now.getTime(), customEnd.getTime() - 1)) : now;
+  const periodLabel = period === "custom" ? `${localInputDate(customFrom).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })} – ${localInputDate(customTo).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}` : dashboardPeriods.find(([value]) => value === period)![1];
+  const periodTotals = totals(periodStart, periodEnd);
+  const wonInPeriod = state.leads.filter((lead) => lead.status === "Won" && (lead.wonAt ? new Date(lead.wonAt) >= periodStart && new Date(lead.wonAt) <= periodEnd : period === "all"));
+  const wonValue = wonInPeriod.reduce((sum, lead) => sum + dealValue(lead, settings), 0);
+  const missingWonValue = wonInPeriod.filter((lead) => !dealValue(lead, settings)).length;
+  const openDeals = state.leads.filter((lead) => ["Follow-up", "Meeting booked"].includes(lead.status));
+  const pipelineValue = openDeals.reduce((sum, lead) => sum + dealValue(lead, settings), 0);
+  const missingPipelineValue = openDeals.filter((lead) => !dealValue(lead, settings)).length;
+  const { buckets: wonBuckets, interval } = dashboardWonSeries(period, periodEnd, state.leads.filter((lead) => lead.status === "Won" && lead.wonAt).map((lead) => ({ at: new Date(lead.wonAt!).getTime(), value: dealValue(lead, settings) })), periodStart);
+  const peakWonValue = Math.max(0, ...wonBuckets.map((bucket) => bucket.value));
+  const chartPeak = peakWonValue || 1000;
+  const chartStep = Math.pow(10, Math.floor(Math.log10(chartPeak)));
+  const chartMax = Math.ceil(chartPeak / chartStep) * chartStep;
+  const chartPoints = wonBuckets.map((bucket, index) => ({ x: wonBuckets.length === 1 ? 325 : 70 + index * 510 / (wonBuckets.length - 1), y: 155 - bucket.value / chartMax * 135 }));
+  const labelEvery = Math.max(1, Math.ceil(wonBuckets.length / 7));
+  const recentWins = wonInPeriod.filter((lead) => lead.wonAt).sort((a, b) => (b.wonAt || "").localeCompare(a.wonAt || "")).slice(0, 4);
   const ids = new Set(state.leads.map((lead) => lead.id));
   const due = followUps
     .filter((lead) => ids.has(lead.id) && /^\d{4}-\d{2}-\d{2}/.test(lead.due) && new Date(lead.due).getTime() < dayEnd)
     .sort((left, right) => left.due.localeCompare(right.due));
   const followUpDue = (lead: Lead) => lead.status === "Follow-up" && !lead.dnc && (!/^\d{4}-\d{2}-\d{2}/.test(lead.due) || new Date(lead.due).getTime() < dayEnd);
-  const money = (value: number) => (value ? ` · $${value.toLocaleString()}` : "");
+  const money = (value: number) => `$${value.toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
   const campaigns = campaignsOf(state.leads);
   return (
     <section className="analytics-page home-dashboard">
+      <section className="home-results" aria-label={`Results for ${periodLabel}`}>
+        <div className="home-results__bar"><h2>Overview</h2><DashboardDatePicker period={period} label={periodLabel} from={customFrom} to={customTo} onPreset={setPeriod} onCustom={(from, to) => { setCustomFrom(from); setCustomTo(to); setPeriod("custom"); }} /></div>
+        <div className="home-results__primary"><span>Won</span><strong title={missingWonValue ? `${missingWonValue} won deal${missingWonValue === 1 ? " has" : "s have"} no value set` : undefined} aria-label={`${money(wonValue)}${missingWonValue ? `; ${missingWonValue} won deal${missingWonValue === 1 ? " has" : "s have"} no value set` : ""}`}>{money(wonValue)}</strong><p>{wonInPeriod.length.toLocaleString()} deal{wonInPeriod.length === 1 ? "" : "s"} won</p></div>
+        <div className="home-results__secondary"><div><span>Open pipeline <small>· Current</small></span><b title={missingPipelineValue ? `${missingPipelineValue} lead${missingPipelineValue === 1 ? " has" : "s have"} no value set` : undefined} aria-label={`${money(pipelineValue)}${missingPipelineValue ? `; ${missingPipelineValue} lead${missingPipelineValue === 1 ? " has" : "s have"} no value set` : ""}`}>{money(pipelineValue)}</b><small>{openDeals.length.toLocaleString()} lead{openDeals.length === 1 ? "" : "s"} in pipeline</small></div><div><span>Meetings booked</span><b>{periodTotals.meetings.toLocaleString()}</b><small>Leads with a meeting</small></div><div><span>Conversations</span><b>{periodTotals.conversations.toLocaleString()}</b><small>From {periodTotals.calls.toLocaleString()} call{periodTotals.calls === 1 ? "" : "s"}</small></div></div>
+      </section>
+      <div className="home-progress-grid">
+        <section className="analytics-card home-wins-chart"><div className="home-card-heading"><div><h2>Won value over time</h2><p>{interval} · {periodLabel}</p></div><button type="button" className="text-link" onClick={() => onGo("pipeline")}>View pipeline <ArrowRight size={14} aria-hidden="true" /></button></div>
+          <svg className="home-wins-chart__plot" viewBox="0 0 600 185" role="img" aria-label={`${interval} won deal value, ${periodLabel}: ${wonBuckets.map((bucket) => `${bucket.fullLabel} ${money(bucket.value)}, ${bucket.count} won`).join("; ")}`}>
+            {[0, 0.5, 1].map((level) => <g key={level}><line className="home-wins-chart__grid" x1="70" x2="580" y1={155 - level * 135} y2={155 - level * 135} /><text className="home-wins-chart__axis" x="60" y={159 - level * 135} textAnchor="end">{new Intl.NumberFormat(undefined, { style: "currency", currency: "USD", notation: "compact", maximumFractionDigits: 1 }).format(chartMax * level)}</text></g>)}
+            <polyline className="home-wins-chart__line" points={chartPoints.map(({ x, y }) => `${x},${y}`).join(" ")} />
+            {wonBuckets.map((bucket, index) => <g key={index}><circle className="home-wins-chart__point" cx={chartPoints[index].x} cy={chartPoints[index].y} r="3" /><circle className="home-wins-chart__hit" cx={chartPoints[index].x} cy={chartPoints[index].y} r="10"><title>{`${bucket.fullLabel}: ${money(bucket.value)} · ${bucket.count} won`}</title></circle>{(index % labelEvery === 0 || index === wonBuckets.length - 1) && <text className="home-wins-chart__axis" x={chartPoints[index].x} y="178" textAnchor="middle">{bucket.label}</text>}</g>)}
+          </svg>
+          {!wonBuckets.some((bucket) => bucket.value) && <p className="home-wins-chart__empty">Won deals with values will appear here.</p>}</section>
+        <section className="analytics-card home-recent-wins"><div className="home-card-heading"><div><h2>Recent wins</h2><p>{periodLabel}</p></div><button type="button" className="text-link" onClick={() => onGo("pipeline")}>View pipeline <ArrowRight size={14} aria-hidden="true" /></button></div>{recentWins.length ? <ul>{recentWins.map((lead) => <li key={lead.id}><button type="button" onClick={() => onOpenLead(lead.id)}><span><b>{leadLabel(lead)}</b><small>{new Date(lead.wonAt!).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}</small></span><strong>{dealValue(lead, settings) ? money(dealValue(lead, settings)) : "No value set"}</strong></button></li>)}</ul> : <p className="analytics-empty">No recent wins.</p>}</section>
+      </div>
       <section className="home-focus"><div><h2>{due.length ? `${due.length} follow-up${due.length === 1 ? "" : "s"} to check` : "Ready for your next call?"}</h2><p>{due.length ? "Callbacks and meetings due today are waiting in Tasks." : "Choose a campaign and pick up where you left off."}</p></div><button type="button" className="primary-button" onClick={() => due.length ? onGo("followups") : campaigns.length === 1 ? onStart(campaigns[0]) : onGo("campaigns")}>{due.length ? "Open Tasks" : campaigns.length === 1 ? "Start calling" : "View campaigns"} <ArrowRight size={16} aria-hidden="true" /></button></section>
       <div className="analytics-grid">
-        <section className="analytics-card">
+        <section className="analytics-card home-today-month">
           <h2>Today and this month</h2>
           <table className="analytics-table">
             <thead><tr><th scope="col"><span className="sr-only">Measure</span></th><th scope="col">Today</th><th scope="col">This month</th></tr></thead>
@@ -5653,10 +5896,9 @@ function Home({ state, all, followUps, onOpenLead, onStart, onGo }: { state: Sta
               <tr><td>Connects</td><td>{today.conversations}</td><td>{month.conversations}</td></tr>
               <tr><td>Connect rate</td><td>{today.calls ? `${Math.round(today.conversations / today.calls * 100)}%` : "–"}</td><td>{month.calls ? `${Math.round(month.conversations / month.calls * 100)}%` : "–"}</td></tr>
               <tr><td>Meetings booked</td><td>{today.meetings}</td><td>{month.meetings}</td></tr>
-              <tr><td>Deals won</td><td>{today.won}{money(today.value)}</td><td>{month.won}{money(month.value)}</td></tr>
+              <tr><td>Deals won</td><td>{today.won}</td><td>{month.won}</td></tr>
             </tbody>
           </table>
-          {wonUndated && <p className="field-hint">Deals marked won before 25 Nov 2026 have no date, so they only count on the Pipeline.</p>}
         </section>
         <section className="analytics-card">
           <h2>Due today</h2>
@@ -6561,6 +6803,30 @@ function SetupWizard({ state, local, onLocal, onRefresh, onClose }: { state: Sta
   );
 }
 
+function WallpaperSettings({ wallpaper, onChange }: { wallpaper: string; onChange: (value: string) => void }) {
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const upload = async (file: File | undefined) => {
+    if (!file) return;
+    if (!/^image\/(png|jpeg|webp)$/.test(file.type) || file.size > 10 * 1024 * 1024) return setError("Choose a PNG, JPEG or WebP image smaller than 10 MB.");
+    setBusy(true); setError("");
+    const url = URL.createObjectURL(file);
+    try {
+      const image = new Image(); image.src = url; await image.decode();
+      if (!image.naturalWidth || !image.naturalHeight || image.naturalWidth * image.naturalHeight > 100_000_000) throw new Error("This image is too large to use as a wallpaper.");
+      const scale = Math.min(1, 1920 / Math.max(image.naturalWidth, image.naturalHeight));
+      const canvas = document.createElement("canvas"); canvas.width = Math.max(1, Math.round(image.naturalWidth * scale)); canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+      const context = canvas.getContext("2d"); if (!context) throw new Error("Could not process this image.");
+      context.drawImage(image, 0, 0, canvas.width, canvas.height);
+      const data = canvas.toDataURL("image/webp", 0.82);
+      if (!data.startsWith("data:image/webp;")) throw new Error("This browser cannot convert images to WebP.");
+      localStorage.setItem("open-dialer-wallpaper", data); onChange(data);
+    } catch (cause) { setError(cause instanceof DOMException && cause.name === "QuotaExceededError" ? "Not enough browser storage for this wallpaper. Try a smaller image." : cause instanceof Error ? cause.message : "Could not use this image."); }
+    finally { URL.revokeObjectURL(url); setBusy(false); }
+  };
+  return <div className="wallpaper-settings"><div><b>Wallpaper</b><p>Choose an image for this device. It is converted to WebP and stays in this browser.</p></div><div className="wallpaper-settings__actions"><label className="quiet-button wallpaper-settings__upload">{busy ? "Processing…" : "Choose image"}<input type="file" accept="image/png,image/jpeg,image/webp" disabled={busy} onChange={(event) => { void upload(event.currentTarget.files?.[0]); event.currentTarget.value = ""; }} /></label>{wallpaper && <button type="button" className="quiet-button" onClick={() => { try { localStorage.removeItem("open-dialer-wallpaper"); onChange(""); setError(""); } catch { setError("Could not remove the wallpaper from browser storage."); } }}>Use theme wallpaper</button>}</div>{error && <p className="form-error" role="alert">{error}</p>}</div>;
+}
+
 function Settings({
   me,
   workspace,
@@ -6582,6 +6848,10 @@ function Settings({
   onLocalSetup,
   appearance,
   onTheme,
+  glass,
+  onGlass,
+  wallpaper,
+  onWallpaper,
   onOpenLead,
   incomingActive,
   onOpenCalls,
@@ -6596,6 +6866,10 @@ function Settings({
   onLocalSetup: (local: boolean) => void;
   appearance: Appearance;
   onTheme: (appearance: Appearance) => void;
+  glass: boolean;
+  onGlass: (enabled: boolean) => void;
+  wallpaper: string;
+  onWallpaper: (value: string) => void;
   onOpenLead: (id: string) => void;
   incomingActive: boolean;
   onOpenCalls: () => void;
@@ -6763,10 +7037,11 @@ function Settings({
                 </button>
               ))}
             </div>
+            <div className="incoming-preference appearance-glass"><div><b>Liquid Glass</b><p>Adds translucent cards to any theme on this device. Turn it off if scrolling feels slow.</p></div><FeatureSwitch label="Liquid Glass" checked={glass} onChange={onGlass} /></div>
+            <WallpaperSettings wallpaper={wallpaper} onChange={onWallpaper} />
           </section>
         ) : page === "logs" ? (
           <section className="settings-panel settings-panel--wide">
-            <span className="panel-kicker">Workspace</span>
             <h2>Logs</h2>
             <p>Recent workspace activity, newest first. Up to 500 events are kept.</p>
             <ActivityLog activity={fullState.activity} leads={fullState.leads} onOpenLead={onOpenLead} />
@@ -7100,7 +7375,6 @@ function CostsSettings({ state }: { state: State }) {
   ];
   return (
     <section className="settings-panel costs">
-      <span className="panel-kicker">Workspace</span>
       <h2>Features & costs</h2>
       <p>Explore what's included and estimate your costs. Providers bill you directly; these are estimates based on their list prices.</p>
       <div className="costs-summary">
@@ -7292,7 +7566,6 @@ function AiSettings({ ai, enabled, onRefresh, onNotice }: { ai: State["ai"]; ena
   };
   return (
     <section className="settings-panel">
-      <span className="panel-kicker">Workspace</span>
       <h2>AI</h2>
       <p>Powers every AI feature in Open Dialer: cleaning script variables, Ask AI in automations, and the ones still to come. Each feature sends only what it needs, like a variable's text or a call's transcript, never phone numbers.</p>
       <FeaturePreference label="AI features" description="Allow AI features to use your configured provider." setting="ai" enabled={enabled} onRefresh={onRefresh} onNotice={onNotice} />
@@ -7498,7 +7771,6 @@ function SettingsPanel({
   if (page === "fields") {
     return (
       <section className="settings-panel">
-        <span className="panel-kicker">Workspace</span>
         <h2>Custom fields</h2>
         <p>Extra details your team fills in on every lead, like Territory. They show on each lead's form for everyone in this company, and you can use them as script variables.</p>
         <form className="inline-form" onSubmit={(event) => { event.preventDefault(); const value = fieldName.trim(); if (!value || fields.includes(value)) return; setFieldName(""); void saveFields([...fields, value]); }}>
@@ -7584,7 +7856,6 @@ function TeamSettings({ me, workspace, team, emailReady, onRefresh, onNotice }: 
   };
   return (
     <section className="settings-panel">
-      <span className="panel-kicker">Workspace</span>
       <h2>Team</h2>
       <form className="inline-form" onSubmit={(event) => { event.preventDefault(); void run(() => api("/api/workspace", { method: "PATCH", body: JSON.stringify({ name: company }) }), () => "Company name saved."); }}>
         <input value={company} onChange={(event) => setCompany(event.target.value)} aria-label="Company name" required />
@@ -8064,7 +8335,7 @@ function LeadForm({
   const blank = (value: string | undefined, placeholder: string) => (value === placeholder ? "" : value || "");
   return (
     <div className="modal-backdrop">
-      <form className="lead-form" onSubmit={submit} role="dialog" aria-modal="true" aria-labelledby="add-lead-title">
+      <form className="lead-form lead-editor" onSubmit={submit} role="dialog" aria-modal="true" aria-labelledby="add-lead-title">
         <button type="button" className="close-button" onClick={onClose} aria-label="Close">
           <X />
         </button>
@@ -8137,14 +8408,12 @@ function LeadForm({
             <textarea name="note" defaultValue={lead?.note} />
           </label>
         )}
-        <button className="primary-button" disabled={saving}>
-          {saving ? "Saving…" : editing ? <><Check size={17} /> Save changes</> : <><UserPlus size={17} /> Add to route</>}
-        </button>
-        {editing && (
-          <button type="button" className="quiet-button danger-button" onClick={remove} disabled={saving}>
-            Delete lead
+        <div className="lead-editor__actions">
+          {editing && <button type="button" className="quiet-button danger-button" onClick={remove} disabled={saving}>Delete lead</button>}
+          <button className="primary-button" disabled={saving}>
+            {saving ? "Saving…" : editing ? <><Check size={17} /> Save changes</> : <><UserPlus size={17} /> Add to route</>}
           </button>
-        )}
+        </div>
       </form>
     </div>
   );

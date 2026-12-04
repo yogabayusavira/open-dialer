@@ -7,7 +7,7 @@
     <link rel="icon" type="image/png" href="/favicon.png" />
     <title>Open Dialer v2</title>
     <!-- set the saved theme before first paint so the loading screen doesn't flash the wrong theme; Light is the default -->
-    <script>try { const saved = localStorage.getItem("open-dialer-theme"); const look = saved === "dark" || saved === "cubes" ? saved : "light"; document.documentElement.dataset.theme = look === "dark" ? "dark" : "light"; document.documentElement.dataset.appearance = look; } catch {}</script>
+    <script>try { const saved = localStorage.getItem("open-dialer-theme"); const look = saved === "dark" || saved === "cubes" || saved === "matrix" || saved === "hacker" ? saved : "light"; document.documentElement.dataset.theme = look === "dark" || look === "matrix" || look === "hacker" ? "dark" : "light"; document.documentElement.dataset.appearance = look === "hacker" ? "matrix" : look; document.documentElement.dataset.glass = localStorage.getItem("open-dialer-glass") === "on" ? "on" : "off"; } catch {}</script>
   </head>
   <body>
     <div id="root"></div>
