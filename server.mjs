@@ -898,8 +898,8 @@ async function twilioRequest(connection, path, params) {
   if (!response.ok) throw new Error(`Twilio: ${body.message || `request failed (${response.status})`}`);
   return body;
 }
-async function twilioGet(connection, url) {
-  const response = await fetch(url, { headers: { authorization: twilioAuthHeader(connection) } });
+async function twilioGet(connection, url, timeoutMs = 0) {
+  const response = await fetch(url, { headers: { authorization: twilioAuthHeader(connection) }, ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}) });
   const body = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(body.message || `request failed (${response.status})`);
   return body;
@@ -933,6 +933,28 @@ function incomingUrl(req, ws, endpoint) {
   url.searchParams.set("ws", ws);
   url.searchParams.set("sig", incomingSignature(ws));
   return url;
+}
+function smsStatusCallback() {
+  const origin = publicUrl();
+  if (!origin.startsWith("https://")) return "";
+  const url = new URL("/api/twilio/voice/sms-status", origin);
+  const ws = currentWorkspace();
+  url.searchParams.set("ws", ws);
+  url.searchParams.set("sig", incomingSignature(ws));
+  url.hash = "rc=3&rp=5xx,ct,rt";
+  return url.toString();
+}
+function smsSendParams(to, from, body) {
+  const callback = smsStatusCallback();
+  return { To: to, From: from, Body: body, ...(callback ? { StatusCallback: callback } : {}) };
+}
+const smsStatusRank = { accepted: 0, scheduled: 0, queued: 1, sending: 2, sent: 3, failed: 4, undelivered: 4, delivered: 5 };
+const smsStatusRefreshes = new Map();
+function updateSmsStatus(message, status, errorCode) {
+  if (!Object.hasOwn(smsStatusRank, status) || (smsStatusRank[status] ?? -1) <= (smsStatusRank[message.status] ?? -1)) return false;
+  message.status = status;
+  if (errorCode && (status === "failed" || status === "undelivered")) message.statusError = cleanText(String(errorCode), 20);
+  return true;
 }
 const incomingRoutingErrors = new Map();
 async function syncIncomingRouting(req, state, force = false) {
@@ -1268,11 +1290,11 @@ async function runAutomation(item, leadId, ctx, from) {
       else {
         try {
           const body = fill(step.text).slice(0, 1600);
-          const sent = await twilioRequest(state.connection, "/Messages.json", { To: to, From: state.connection.selectedNumber, Body: body });
+          const sent = await twilioRequest(state.connection, "/Messages.json", smsSendParams(to, state.connection.selectedNumber, body));
           await updateState((fresh) => {
             fresh.messages ||= [];
             if (fresh.messages.some((message) => message.sid === sent.sid)) return false;
-            fresh.messages.unshift({ sid: sent.sid, from: to, leadId: lead.id, body, at: new Date().toISOString(), mediaCount: 0, direction: "outgoing" });
+            fresh.messages.unshift({ sid: sent.sid, from: to, leadId: lead.id, body, at: new Date().toISOString(), mediaCount: 0, direction: "outgoing", status: sent.status || "queued", statusTracking: true });
           });
           log.push(["Automation text sent", `${item.name} · ${leadLabel(lead)} · ${to}`]);
         } catch (error) {
@@ -1583,7 +1605,7 @@ createServer(async (req, res) => {
     }
     // Every request that changes something waits its turn, so two users can't overwrite each other.
     // AI requests wait seconds on the provider, so they save through updateState instead of holding everyone's turn.
-    const changes = url.pathname.startsWith("/api/") && req.method !== "GET" && !url.pathname.startsWith("/api/twilio/voice/") && !url.pathname.startsWith("/api/ai/");
+    const changes = url.pathname.startsWith("/api/") && req.method !== "GET" && !url.pathname.startsWith("/api/twilio/voice/") && !url.pathname.startsWith("/api/ai/") && url.pathname !== "/api/messages/refresh-sms-status";
     await requestContext.run(store, () => (changes ? exclusive(() => route(req, res, url)) : route(req, res, url)));
   } catch (error) {
     json(res, 400, {
@@ -1598,6 +1620,24 @@ setInterval(() => void refreshIncomingRouting().catch((error) => console.error(`
 setInterval(() => void runDueJobs().catch((error) => console.error(`[open-dialer] ${error.message}`)), 60_000);
 
 async function route(req, res, url) {
+    if (url.pathname === "/api/twilio/voice/sms-status" && req.method === "POST") {
+      const ws = url.searchParams.get("ws") || "";
+      if (!ws || !safeEqual(url.searchParams.get("sig") || "", incomingSignature(ws))) return json(res, 403, { error: "Invalid message route." });
+      requestContext.getStore().ws = ws;
+      const params = await getFormBody(req);
+      const state = await readState();
+      if (!state.connection || !validTwilioSignature(req, params, state.connection) || params.AccountSid !== state.connection.accountSid) return json(res, 403, { error: "Invalid Twilio signature." });
+      const sid = String(params.MessageSid || ""), status = String(params.MessageStatus || "").toLowerCase();
+      if (!/^SM[0-9a-f]{32}$/i.test(sid) || !Object.hasOwn(smsStatusRank, status)) return json(res, 400, { error: "Invalid message status." });
+      const found = await updateState((fresh) => {
+        const message = (fresh.messages || []).find((item) => item.sid === sid && item.direction === "outgoing" && item.channel !== "email");
+        if (!message) return false;
+        updateSmsStatus(message, status, params.ErrorCode);
+        return true;
+      });
+      if (!found) return json(res, 503, { error: "Message not recorded yet." });
+      return json(res, 200, { ok: true });
+    }
     if (url.pathname === "/api/twilio/voice/incoming-sms" && req.method === "POST") {
       const ws = url.searchParams.get("ws") || "";
       if (!ws || !safeEqual(url.searchParams.get("sig") || "", incomingSignature(ws))) return json(res, 403, { error: "Invalid message route." });
@@ -2945,6 +2985,25 @@ async function route(req, res, url) {
       }
       return json(res, 200, { sentTo: currentUser().email });
     }
+    if (url.pathname === "/api/messages/refresh-sms-status" && req.method === "POST") {
+      const key = `${currentWorkspace()}:${currentUser().id}`;
+      const previous = smsStatusRefreshes.get(key) || { at: 0, offset: 0 };
+      if (Date.now() - previous.at < 15_000) return json(res, 200, { ok: true });
+      smsStatusRefreshes.set(key, { at: Date.now(), offset: previous.offset });
+      const state = await readState();
+      if (!state.connection) return json(res, 200, { ok: true });
+      const candidates = (visibleState(state).messages || []).filter((message) => message.direction === "outgoing" && message.channel !== "email" && message.statusTracking && /^SM[0-9a-f]{32}$/i.test(message.sid) && ["accepted", "scheduled", "queued", "sending", "sent"].includes(message.status) && Date.now() - Date.parse(message.at) < 24 * 60 * 60 * 1000);
+      const offset = candidates.length ? previous.offset % candidates.length : 0;
+      const recent = [...candidates.slice(offset), ...candidates.slice(0, offset)].slice(0, 10);
+      smsStatusRefreshes.set(key, { at: Date.now(), offset: offset + recent.length });
+      const results = await Promise.allSettled(recent.map((message) => twilioGet(state.connection, `https://api.twilio.com/2010-04-01/Accounts/${state.connection.accountSid}/Messages/${message.sid}.json`, 8_000)));
+      await updateState((fresh) => {
+        let changed = false;
+        results.forEach((result, index) => { if (result.status === "fulfilled") { const message = (fresh.messages || []).find((item) => item.sid === recent[index].sid); if (message) changed = updateSmsStatus(message, String(result.value.status || "").toLowerCase(), result.value.error_code) || changed; } });
+        return changed;
+      });
+      return json(res, 200, { ok: true });
+    }
     if (url.pathname === "/api/unibox/reply" && req.method === "POST") {
       const body = await getBody(req);
       const state = await readState();
@@ -2971,8 +3030,8 @@ async function route(req, res, url) {
       const text = typeof body.text === "string" ? body.text.trim() : "";
       if (!text || text.length > 1600) return json(res, 400, { error: "Enter a message of up to 1,600 characters." });
       if (!features(state).sms || !state.connection?.selectedNumber) return json(res, 409, { error: "Connect a Twilio number and turn on texting in Settings first." });
-      const sent = await twilioRequest(state.connection, "/Messages.json", { To: to, From: state.connection.selectedNumber, Body: text });
-      state.messages.unshift({ sid: sent.sid, from: to, leadId: lead?.id || "", campaign: message.campaign || "", body: text, at: new Date().toISOString(), mediaCount: 0, direction: "outgoing" });
+      const sent = await twilioRequest(state.connection, "/Messages.json", smsSendParams(to, state.connection.selectedNumber, text));
+      state.messages.unshift({ sid: sent.sid, from: to, leadId: lead?.id || "", campaign: message.campaign || "", body: text, at: new Date().toISOString(), mediaCount: 0, direction: "outgoing", status: sent.status || "queued", statusTracking: true });
       activity(state, "Text sent", lead ? `${leadLabel(lead)} · ${to}` : to, lead?.id);
       await writeState(state);
       return json(res, 200, { ok: true });
@@ -2993,9 +3052,9 @@ async function route(req, res, url) {
         if (!/^\+[1-9]\d{7,14}$/.test(to)) return json(res, 400, { error: "Enter a valid phone number with country code." });
         if (state.dncNumbers.includes(phoneKey(to))) return json(res, 403, { error: "This number is on the do-not-call list." });
         if (!features(state).sms || !state.connection?.selectedNumber) return json(res, 409, { error: "Connect a Twilio number and turn on texting in Settings first." });
-        const sent = await twilioRequest(state.connection, "/Messages.json", { To: to, From: state.connection.selectedNumber, Body: text });
+        const sent = await twilioRequest(state.connection, "/Messages.json", smsSendParams(to, state.connection.selectedNumber, text));
         state.messages ||= [];
-        state.messages.unshift({ sid: sent.sid, from: to, leadId: lead.id, campaign, body: text, at: new Date().toISOString(), mediaCount: 0, direction: "outgoing" });
+        state.messages.unshift({ sid: sent.sid, from: to, leadId: lead.id, campaign, body: text, at: new Date().toISOString(), mediaCount: 0, direction: "outgoing", status: sent.status || "queued", statusTracking: true });
         activity(state, "Text sent", `${leadLabel(lead)} · ${to}`, lead.id);
       } else if (body.channel === "email") {
         const to = cleanEmail(body.to);
@@ -3015,7 +3074,7 @@ async function route(req, res, url) {
         activity(state, "Email sent", `${leadLabel(lead)} · ${to} · ${subject}`, lead.id);
       } else return json(res, 400, { error: "Choose text or email." });
       await writeState(state);
-      return json(res, 200, { ok: true });
+      return json(res, 200, { ok: true, ...(body.channel === "sms" ? { sid: state.messages[0].sid, statusTracking: state.messages[0].statusTracking } : {}) });
     }
     if (url.pathname === "/api/settings" && req.method === "PATCH") {
       const { bookingUrl } = await getBody(req);
