@@ -82,7 +82,7 @@ incoming message routing that needs separate configuration.
   </tr>
   <tr>
     <td width="50%"><img src="docs/screenshots/unibox.jpg" alt="Unibox with text and email filters"><br><sub>Unibox: texts and email replies in one inbox, with an unread count in the sidebar.</sub></td>
-    <td width="50%"><img src="docs/screenshots/automations.jpg" alt="The automations page"><br><sub>Automations: connect nodes into branches, like an If that texts each kind of lead differently.</sub></td>
+    <td width="50%"><img src="docs/screenshots/automations.jpg" alt="The automations page with follow-up workflows"><br><sub>Automations: connect nodes into branches, like an If that texts each kind of lead differently.</sub></td>
   </tr>
   <tr>
     <td width="50%"><img src="docs/screenshots/campaigns.jpg" alt="Campaign cards"><br><sub>Campaigns: each with its script, leads and settings.</sub></td>
@@ -90,11 +90,14 @@ incoming message routing that needs separate configuration.
   </tr>
   <tr>
     <td width="50%"><img src="docs/screenshots/pipeline.jpg" alt="The pipeline board with stages"><br><sub>Pipeline: drag leads between stages; deal values add up.</sub></td>
-    <td width="50%"><img src="docs/screenshots/scripts.jpg" alt="The campaign scripts page"><br><sub>Scripts: several per campaign, each with its own calls, connects and meeting rate.</sub></td>
+    <td width="50%"><img src="docs/screenshots/scripts.jpg" alt="A campaign script and its performance"><br><sub>Scripts: several per campaign, each with its own calls, connects and meeting rate.</sub></td>
   </tr>
   <tr>
     <td width="50%"><img src="docs/screenshots/analytics.jpg" alt="Analytics: calls, connects and connect rate, calls per day, how calls ended and calls by person"><br><sub>Analytics: calls and connects over time, how calls ended, and who made them.</sub></td>
-    <td width="50%"><img src="docs/screenshots/voicemails.jpg" alt="The voicemails page"><br><sub>Voicemails: record once, tag the campaign, see what each one says.</sub></td>
+    <td width="50%"><img src="docs/screenshots/voicemails.jpg" alt="The voicemail vault with recordings"><br><sub>Voicemails: record once, tag the campaign, see what each one says.</sub></td>
+  </tr>
+  <tr>
+    <td colspan="2"><img src="docs/screenshots/calls.jpg" alt="Call history with outcomes and follow-ups"><br><sub>Calls: review conversations and call outcomes.</sub></td>
   </tr>
 </table>
 
@@ -104,9 +107,14 @@ Light is the default. Switch themes or toggle Liquid Glass from the sidebar. In 
 
 <table>
   <tr>
-    <td width="33%"><img src="docs/screenshots/theme-dark.jpg" alt="The dashboard in Dark Liquid Glass"><br><sub>Dark · Liquid Glass</sub></td>
-    <td width="33%"><img src="docs/screenshots/theme-cubes.jpg" alt="The dashboard in Cubes Liquid Glass"><br><sub>Cubes · Liquid Glass</sub></td>
-    <td width="33%"><img src="docs/screenshots/theme-hacker.jpg" alt="The dialer in Hacker Liquid Glass, with rising 0s and 1s behind it"><br><sub>Hacker · Liquid Glass</sub></td>
+    <td width="33%"><img src="docs/screenshots/theme-dark.jpg" alt="The dashboard in Dark theme"><br><sub>Dark</sub></td>
+    <td width="33%"><img src="docs/screenshots/theme-cubes.jpg" alt="The dashboard in Cubes theme"><br><sub>Cubes</sub></td>
+    <td width="33%"><img src="docs/screenshots/theme-hacker.jpg" alt="The dashboard in Hacker theme"><br><sub>Hacker</sub></td>
+  </tr>
+  <tr>
+    <td width="33%"><img src="docs/screenshots/theme-dark-glass.jpg" alt="The dashboard in Dark Liquid Glass"><br><sub>Dark · Liquid Glass</sub></td>
+    <td width="33%"><img src="docs/screenshots/theme-cubes-glass.jpg" alt="The dashboard in Cubes Liquid Glass"><br><sub>Cubes · Liquid Glass</sub></td>
+    <td width="33%"><img src="docs/screenshots/theme-hacker-glass.jpg" alt="The dashboard in Hacker Liquid Glass"><br><sub>Hacker · Liquid Glass</sub></td>
   </tr>
 </table>
 
