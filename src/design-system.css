@@ -418,6 +418,7 @@ html[data-theme="light"] {
 @media (max-width: 640px) { .notice.toast { right: var(--space-4); bottom: var(--space-4); } }
 .notice.toast.is-error { border-color: var(--color-danger); }
 .notice.toast.is-error svg { color: var(--color-danger); }
+.notice.toast.is-success > svg { color: var(--color-good, #3fb27f); }
 .bridge-form__hint { margin: 0; color: var(--color-text-muted); font-size: var(--font-size-meta); line-height: var(--line-height-body); }
 
 /* In-call bar: stays at the bottom of the screen during an in-app call. */
@@ -1882,6 +1883,8 @@ html[data-theme="light"] .mic-widget { background: #2a2a28; }
 .unibox__message p { margin: 0; color: var(--color-text); line-height: var(--line-height-body); white-space: pre-wrap; overflow-wrap: anywhere; }
 .unibox__message-meta { display: flex; flex-wrap: wrap; gap: var(--space-2); padding: 0 var(--space-1); color: var(--color-text-muted); font-size: var(--font-size-meta); }
 .unibox__message-meta time { color: inherit; }
+.unibox__delivery { display: inline-flex; align-items: center; color: var(--color-text-muted); }
+.unibox__delivery.is-failed { color: var(--color-danger); }
 .unibox__new-text { display: grid; gap: var(--space-2); padding: var(--space-4); border-bottom: 1px solid var(--color-border); }
 .unibox__new-text label, .unibox__reply label { color: var(--color-text); font-size: var(--font-size-meta); font-weight: 600; }
 .unibox__new-text input, .unibox__new-text select { width: 100%; min-width: 0; padding: var(--space-2) var(--space-3); border: 1px solid var(--color-border-strong); border-radius: var(--radius-control); background: var(--color-input); color: var(--color-text); font: inherit; }

@@ -16,6 +16,9 @@ import {
   CalendarDays,
   Captions,
   CircleAlert,
+  CircleCheck,
+  CheckCheck,
+  Info,
   ClipboardList,
   ExternalLink,
   FileUp,
@@ -204,7 +207,7 @@ type State = {
   activity: { id: string; at: string; action: string; detail: string; leadId?: string }[];
   connection: Connection | null;
   calls: CallRecord[];
-  messages?: { sid: string; from: string; leadId: string; body: string; at: string; mediaCount: number; direction?: "outgoing"; channel?: "email"; campaign?: string; provider?: string; threadId?: string; sender?: string; subject?: string }[];
+  messages?: { sid: string; from: string; leadId: string; body: string; at: string; mediaCount: number; direction?: "outgoing"; channel?: "email"; campaign?: string; provider?: string; threadId?: string; sender?: string; subject?: string; status?: string; statusTracking?: boolean; statusError?: string }[];
   dncNumbers: string[];
   callbackReachable?: boolean;
   settings?: { bookingUrl?: string; fields?: string[]; features?: Partial<Features> };
@@ -683,6 +686,12 @@ function InCallBar({ active, onMute, onHangUp, onBook, onMessage, voicemail, onD
 
 // Messages that came from a failed request; their toasts stay open until dismissed instead of closing on a timer.
 const recentErrors = new Set<string>();
+const messageSuccessNotices = new Set(["Email sent.", "Text sent.", "Text delivered."]);
+function errorNotice(error: unknown, fallback: string) {
+  const message = error instanceof Error ? error.message : fallback;
+  recentErrors.add(message);
+  return message;
+}
 
 function Status({
   children,
@@ -1068,6 +1077,7 @@ function App() {
   const [state, setState] = useState<State | null>(null);
   const [pageActions, setPageActions] = useState<HTMLDivElement | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [pendingTextSid, setPendingTextSid] = useState<string | null>(null);
   // A toast can carry one next step ("Start calling", "Import more leads"); it shows only with its own message.
   const [noticeAction, setNoticeAction] = useState<{ message: string; label: string; run: () => void } | null>(null);
   const notifyWith = (message: string, label: string, run: () => void) => {
@@ -1114,11 +1124,7 @@ function App() {
       setSelectedId((current) => current || next.leads[0]?.id || null);
       return next;
     } catch (error) {
-      setNotice(
-        error instanceof Error
-          ? error.message
-          : "Could not load the workspace.",
-      );
+      setNotice(errorNotice(error, "Could not load the workspace."));
       setLoadError(
         error instanceof Error
           ? error.message
@@ -1159,6 +1165,20 @@ function App() {
     const timer = window.setTimeout(() => setNotice(null), Math.min(15_000, 5_000 + notice.length * 60));
     return () => window.clearTimeout(timer);
   }, [notice]);
+  const awaitingSms = state?.messages?.some((message) => message.statusTracking && ["accepted", "scheduled", "queued", "sending", "sent"].includes(message.status || "") && Date.now() - Date.parse(message.at) < 24 * 60 * 60 * 1000);
+  useEffect(() => {
+    if (!pendingTextSid && !(screen === "unibox" && awaitingSms)) return;
+    const timer = window.setInterval(() => { void api("/api/messages/refresh-sms-status", { method: "POST" }).catch(() => {}).then(() => refresh()); }, 5_000);
+    return () => window.clearInterval(timer);
+  }, [pendingTextSid, screen, awaitingSms]);
+  useEffect(() => {
+    if (!pendingTextSid) return;
+    const message = state?.messages?.find((item) => item.sid === pendingTextSid);
+    if (!message || !["sent", "delivered", "failed", "undelivered"].includes(message.status || "")) return;
+    const text = message.status === "delivered" ? "Text delivered." : message.status === "sent" ? "Text sent." : errorNotice(null, "Text could not be delivered. Check the conversation in Unibox.");
+    setNotice((current) => !current || current === "Text submitted to Twilio." || ((message.status === "failed" || message.status === "undelivered") && !recentErrors.has(current)) ? text : current);
+    setPendingTextSid(null);
+  }, [pendingTextSid, state?.messages]);
   // While a call from the last 15 minutes is still "In progress", re-check every 5s so Twilio's result shows up.
   const liveCall = state?.calls.some((call) => call.outcome === "In progress" && Date.now() - new Date(call.at).getTime() < 15 * 60_000);
   useEffect(() => {
@@ -1222,10 +1242,10 @@ function App() {
         call.on("disconnect", clear);
         call.on("cancel", clear);
         call.on("reject", clear);
-        call.on("error", (error) => { clear(); setNotice(`Incoming call error: ${error.message}`); });
+        call.on("error", (error) => { clear(); setNotice(errorNotice(null, `Incoming call error: ${error.message}`)); });
         void refresh();
       };
-      const renew = () => { void api<{ token: string }>("/api/twilio/token", { method: "POST" }).then(({ token }) => { device.updateToken(token); phoneTokenAt = Date.now(); }).catch(() => { stopIncoming.current?.(); setListening("error"); setNotice("Incoming calls disconnected. Start listening again."); }); };
+      const renew = () => { void api<{ token: string }>("/api/twilio/token", { method: "POST" }).then(({ token }) => { device.updateToken(token); phoneTokenAt = Date.now(); }).catch(() => { stopIncoming.current?.(); setListening("error"); setNotice(errorNotice(null, "Incoming calls disconnected. Start listening again.")); }); };
       const detach = () => { device.off("incoming", receive); device.off("tokenWillExpire", renew); device.off("unregistered", lost); stopIncoming.current = null; };
       const lost = () => { detach(); setListening("off"); };
       device.on("incoming", receive);
@@ -1238,7 +1258,7 @@ function App() {
     } catch (error) {
       stopIncoming.current?.();
       setListening("error");
-      setNotice(error instanceof Error ? error.message : "Could not listen for incoming calls.");
+      setNotice(errorNotice(error, "Could not listen for incoming calls."));
     }
   };
   useEffect(() => { setListening("off"); return () => { incomingGeneration.current += 1; stopIncoming.current?.(); }; }, [state?.workspace.id, state?.me.id]);
@@ -1381,9 +1401,7 @@ function App() {
       await refresh();
       setNotice(`Ringing ${state?.connection?.bridgeNumber?.startsWith("sip:") ? "Zoiper" : "your phone"} now. Answer it to connect with ${leadLabel(lead)}.`);
     } catch (error) {
-      setNotice(
-        error instanceof Error ? error.message : "Could not prepare the call.",
-      );
+      setNotice(errorNotice(error, "Could not prepare the call."));
     }
   };
   const setDnc = async (lead: Lead, dnc: boolean) => {
@@ -1399,9 +1417,7 @@ function App() {
           : `${leadLabel(lead)} is active again.`,
       );
     } catch (error) {
-      setNotice(
-        error instanceof Error ? error.message : "Could not update the lead.",
-      );
+      setNotice(errorNotice(error, "Could not update the lead."));
     }
   };
   const setStatus = async (lead: Lead, status: string) => {
@@ -1411,7 +1427,7 @@ function App() {
       await api(`/api/leads/${lead.id}`, { method: "PATCH", body: JSON.stringify({ status }) });
       await refresh();
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Could not change the status.");
+      setNotice(errorNotice(error, "Could not change the status."));
     }
   };
   const setTaskDone = async (lead: Lead, done: boolean) => {
@@ -1423,7 +1439,7 @@ function App() {
       await refresh();
       if (done) notifyWith("Moved to Done recently.", "Undo", () => void setTaskDone(lead, false));
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Could not update the task.");
+      setNotice(errorNotice(error, "Could not update the task."));
       await refresh();
     }
   };
@@ -1452,7 +1468,7 @@ function App() {
       await refresh();
       if (change !== "delete" && change.done) notifyWith("Moved to Done recently.", "Undo", () => void changeTask(task, { done: false }));
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Could not update the task.");
+      setNotice(errorNotice(error, "Could not update the task."));
       await refresh();
     }
   };
@@ -1463,7 +1479,7 @@ function App() {
       setNotice(`Added ${result.added} lead${result.added === 1 ? "" : "s"} to ${name.trim()}.${result.already ? ` ${result.already} ${result.already === 1 ? "was" : "were"} already in it.` : ""}`);
       return true;
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Could not add those leads to the campaign.");
+      setNotice(errorNotice(error, "Could not add those leads to the campaign."));
       return false;
     }
   };
@@ -1475,7 +1491,7 @@ function App() {
       setNotice(`${result.assigned} lead${result.assigned === 1 ? "" : "s"} ${who ? `assigned to ${who}` : "unassigned"}.`);
       return true;
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Could not assign those leads.");
+      setNotice(errorNotice(error, "Could not assign those leads."));
       return false;
     }
   };
@@ -1494,7 +1510,7 @@ function App() {
       await refresh();
       setNotice(`${result.deleted} lead${result.deleted === 1 ? "" : "s"} deleted.`);
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Could not delete those leads.");
+      setNotice(errorNotice(error, "Could not delete those leads."));
     }
   };
   if (welcomeToken)
@@ -1679,7 +1695,7 @@ function App() {
           <div className="acting-line" role="status">
             <Building2 size={16} aria-hidden="true" />
             <span>You're in <b>{state.workspace.name}</b> as an admin, with its manager's access.</span>
-            <button type="button" className="text-link" onClick={() => void switchCompany(null).catch((error) => setNotice(error instanceof Error ? error.message : "Couldn't go back."))}>Back to {state.acting.home}</button>
+            <button type="button" className="text-link" onClick={() => void switchCompany(null).catch((error) => setNotice(errorNotice(error, "Couldn't go back.")))}>Back to {state.acting.home}</button>
           </div>
         )}
         {screen !== "calls" && screen !== "queue" && <header className="topbar page-enter" key={`header-${screen}`}>
@@ -1750,8 +1766,8 @@ function App() {
           />
         )}
         {notice && (
-          <div className={`notice toast${recentErrors.has(notice) ? " is-error" : ""}`} role={recentErrors.has(notice) ? "alert" : "status"} aria-live="polite" key={notice}>
-            <CircleAlert size={18} />
+          <div className={`notice toast${recentErrors.has(notice) ? " is-error" : messageSuccessNotices.has(notice) ? " is-success" : ""}`} role={recentErrors.has(notice) ? "alert" : "status"} aria-live="polite" key={notice}>
+            {recentErrors.has(notice) ? <CircleAlert size={18} aria-hidden="true" /> : messageSuccessNotices.has(notice) ? <CircleCheck size={18} aria-hidden="true" /> : <Info size={18} aria-hidden="true" />}
             <span>{notice}</span>
             {noticeAction?.message === notice && (
               <button type="button" className="toast-action" onClick={() => { noticeAction.run(); setNotice(null); }}>{noticeAction.label}</button>
@@ -1986,7 +2002,7 @@ function App() {
       }} />}
       <CallWidgetDock active={Boolean(activeCall)} count={(activeCall ? Number(scriptOpen) + Number(transcriptOpen) : 0) + messageDrafts.length}>
         {activeCall && (scriptOpen || transcriptOpen) && <CallWorkspace scriptOpen={scriptOpen} transcriptOpen={transcriptOpen} widgetOrder={widgetOrder} lead={state.leads.find((lead) => lead.id === activeCall.lead.id) || activeCall.lead} callId={activeCall.callId} campaign={lastStartedCall.current?.leadId === activeCall.lead.id ? lastStartedCall.current.campaign : singleCampaign} settings={state.campaignSettings || {}} automations={state.automations || []} transcription={featuresOf(state).transcription} captions={featuresOf(state).captions} onEditScript={editCampaign} onOpenPdf={setPdfFor} />}
-        {messageDrafts.map((draft) => <LeadMessageComposer key={`${draft.lead.id}:${draft.channel}`} lead={draft.lead} channel={draft.channel} campaign={draft.campaign} gmail={state.gmail} sender={state.email?.effectiveFrom || ""} inCall={Boolean(activeCall)} order={widgetOrder.indexOf(`${draft.lead.id}:${draft.channel}`)} center={screen === "unibox" && draft.channel === "email" && !activeCall} onClose={() => { setWidgetOrder((order) => order.filter((item) => item !== `${draft.lead.id}:${draft.channel}`)); setMessageDrafts((drafts) => drafts.filter((item) => item !== draft)); }} onSent={() => { setWidgetOrder((order) => order.filter((item) => item !== `${draft.lead.id}:${draft.channel}`)); setMessageDrafts((drafts) => drafts.filter((item) => item !== draft)); setNotice(draft.channel === "sms" ? "Text submitted to Twilio." : "Email submitted."); void refresh(); }} />)}
+        {messageDrafts.map((draft) => <LeadMessageComposer key={`${draft.lead.id}:${draft.channel}`} lead={draft.lead} channel={draft.channel} campaign={draft.campaign} gmail={state.gmail} sender={state.email?.effectiveFrom || ""} inCall={Boolean(activeCall)} order={widgetOrder.indexOf(`${draft.lead.id}:${draft.channel}`)} center={screen === "unibox" && draft.channel === "email" && !activeCall} onClose={() => { setWidgetOrder((order) => order.filter((item) => item !== `${draft.lead.id}:${draft.channel}`)); setMessageDrafts((drafts) => drafts.filter((item) => item !== draft)); }} onSent={(result) => { setWidgetOrder((order) => order.filter((item) => item !== `${draft.lead.id}:${draft.channel}`)); setMessageDrafts((drafts) => drafts.filter((item) => item !== draft)); setNotice(draft.channel === "sms" ? "Text submitted to Twilio." : "Email sent."); if (draft.channel === "sms" && result.sid && result.statusTracking) setPendingTextSid(result.sid); void refresh(); }} />)}
       </CallWidgetDock>
       {bookingCheck && <BookingChecklist lead={bookingCheck.lead} campaign={bookingCheck.campaign} criteria={bookingCheck.criteria} onClose={() => setBookingCheck(null)} onBook={() => { const url = state.settings?.bookingUrl; if (!url) return showError("Add your Calendly or Cal.com link first: Settings → General → Booking link."); setBookingCheck(null); void openBooking(url, bookingCheck.lead.name).catch((error) => showError(error instanceof Error ? error.message : "Couldn't open the booking page.")); }} />}
       {editLead && <LeadForm lead={editLead} campaigns={campaigns} fields={state.settings?.fields} onClose={() => setEditLead(null)} onSaved={async () => { setEditLead(null); await refresh(); setNotice("Lead updated."); }} onDeleted={async () => { const name = leadLabel(editLead); setEditLead(null); if (selectedId === editLead.id) setSelectedId(null); await refresh(); setNotice(`${name} deleted.`); }} />}
@@ -2003,7 +2019,7 @@ const composerSizes = [["Small", "2"], ["Normal", "3"], ["Large", "5"], ["Huge",
 const composerColors = ["#000000", "#5f6368", "#d93025", "#e37400", "#188038", "#1a73e8", "#8430ce", "#ffffff"];
 const composerAligns = [["justifyLeft", "Align left", AlignLeft], ["justifyCenter", "Center", AlignCenter], ["justifyRight", "Align right", AlignRight]] as const;
 const composerToggles = ["bold", "italic", "underline", "insertOrderedList", "insertUnorderedList"];
-function LeadMessageComposer({ lead, channel, campaign, gmail, sender, center, inCall, order, onClose, onSent }: { lead: Lead; channel: "sms" | "email"; campaign: string; gmail?: State["gmail"]; sender: string; center?: boolean; inCall?: boolean; order: number; onClose: () => void; onSent: () => void }) {
+function LeadMessageComposer({ lead, channel, campaign, gmail, sender, center, inCall, order, onClose, onSent }: { lead: Lead; channel: "sms" | "email"; campaign: string; gmail?: State["gmail"]; sender: string; center?: boolean; inCall?: boolean; order: number; onClose: () => void; onSent: (result: { sid?: string; statusTracking?: boolean }) => void }) {
   const emailKey = Object.keys(lead.details || {}).find((key) => ["email", "emailaddress"].includes(key.toLowerCase().replace(/[^a-z0-9]/g, "")));
   const [to, setTo] = useState(channel === "sms" ? lead.phone : emailKey ? lead.details?.[emailKey] || "" : "");
   const [subject, setSubject] = useState("");
@@ -2052,7 +2068,7 @@ function LeadMessageComposer({ lead, channel, campaign, gmail, sender, center, i
     const body = (email ? editor.current?.innerText || "" : text).trim();
     if (!body) { setError("Write a message first."); return; }
     setBusy(true); setError("");
-    try { await api("/api/lead-message", { method: "POST", body: JSON.stringify({ leadId: lead.id, channel, campaign, to, cc, bcc, from, subject, text: body, ...(email ? { html: editor.current?.innerHTML || "" } : {}) }) }); onSent(); }
+    try { const result = await api<{ sid?: string; statusTracking?: boolean }>("/api/lead-message", { method: "POST", body: JSON.stringify({ leadId: lead.id, channel, campaign, to, cc, bcc, from, subject, text: body, ...(email ? { html: editor.current?.innerHTML || "" } : {}) }) }); onSent(result); }
     catch (cause) { setError(cause instanceof Error ? cause.message : "Could not send the message."); setBusy(false); }
   };
   const sendKey = (event: ReactKeyboardEvent) => { if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) { event.preventDefault(); void submit(); } if (event.key === "Escape") { setMenu(null); setMoreFormatting(false); } };
@@ -2183,7 +2199,10 @@ function Unibox({ messages, leads, onRefresh, onCompose, onOpenLead, onSetup }: 
           <div className="unibox__messages" ref={messageList}>{active.items.map((message, index) => {
             const day = new Date(message.at).toLocaleDateString(undefined, { month: "long", day: "numeric", year: "numeric" });
             const previous = index ? new Date(active.items[index - 1].at).toLocaleDateString(undefined, { month: "long", day: "numeric", year: "numeric" }) : "";
-            return <Fragment key={message.sid}>{day !== previous && <div className="unibox__day"><span>{day}</span></div>}<article className={`unibox__message${message.direction === "outgoing" ? " is-outgoing" : ""}`}><div className="unibox__bubble"><p>{message.body || "No text content"}</p>{message.mediaCount > 0 && <small>{message.mediaCount} attachment{message.mediaCount === 1 ? "" : "s"} not available in Open Dialer yet.</small>}</div><div className="unibox__message-meta"><span>{message.direction === "outgoing" ? "You" : active.name}</span><time dateTime={message.at}>{new Date(message.at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}</time></div></article></Fragment>;
+            const smsStatus = message.direction === "outgoing" && message.channel !== "email" ? message.status : undefined;
+            const failed = smsStatus === "failed" || smsStatus === "undelivered";
+            const statusLabel = failed ? `Not delivered${message.statusError ? ` (Twilio ${message.statusError})` : ""}` : smsStatus === "delivered" ? "Delivered" : smsStatus === "sent" ? "Sent" : smsStatus ? (message.statusTracking ? "Submitted to Twilio" : "Submitted to Twilio; delivery updates unavailable") : "";
+            return <Fragment key={message.sid}>{day !== previous && <div className="unibox__day"><span>{day}</span></div>}<article className={`unibox__message${message.direction === "outgoing" ? " is-outgoing" : ""}`}><div className="unibox__bubble"><p>{message.body || "No text content"}</p>{message.mediaCount > 0 && <small>{message.mediaCount} attachment{message.mediaCount === 1 ? "" : "s"} not available in Open Dialer yet.</small>}</div><div className="unibox__message-meta"><span>{message.direction === "outgoing" ? "You" : active.name}</span><time dateTime={message.at}>{new Date(message.at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}</time>{statusLabel && <span className={`unibox__delivery${failed ? " is-failed" : ""}`} role="img" aria-label={statusLabel} title={statusLabel}>{failed ? <CircleAlert size={14} /> : smsStatus === "delivered" ? <CheckCheck size={15} /> : smsStatus === "sent" ? <Check size={15} /> : <Clock size={14} />}</span>}</div></article></Fragment>;
           })}</div>
           <form className="unibox__reply" onSubmit={(event) => void reply(event)}><label className="sr-only" htmlFor="unibox-reply">Reply to {active.name}</label><div className="unibox__composer"><textarea id="unibox-reply" rows={2} maxLength={1600} disabled={replying} value={drafts[active.key] || ""} onChange={(event) => setDrafts((current) => ({ ...current, [active.key]: event.target.value }))} placeholder={`Message ${active.name}…`} /><div className="unibox__composer-footer"><span>{active.latest.channel === "email" ? "Email" : "SMS"} · {drafts[active.key]?.length || 0}/1600</span><button className="primary-button" type="submit" disabled={replying || !drafts[active.key]?.trim()}><Send size={15} /> {replying ? "Sending…" : active.latest.channel === "email" ? "Send email" : "Send text"}</button></div></div>{replyError && <p className="form-error" role="alert">{replyError}</p>}</form>
         </> : <div className="unibox__empty-conversation"><b>Your conversations will appear here</b><p>Select a conversation to read and reply.</p></div>}
@@ -3183,7 +3202,7 @@ function Queue({
       await api("/api/campaigns/script", { method: "PUT", body: JSON.stringify({ campaign: pinCampaign, pinned: next }) });
       await onRefresh();
     } catch (error) {
-      onNotice(error instanceof Error ? error.message : "Couldn't pin that.");
+      onNotice(errorNotice(error, "Couldn't pin that."));
     }
   };
   const pin = (label: string, name = label) => (pinCampaign && state.me.role === "owner"
@@ -3210,7 +3229,7 @@ function Queue({
       await api("/api/ai/clean", { method: "POST", body: JSON.stringify({ items, force }) });
       await onRefresh();
     } catch (error) {
-      if (force) onNotice(error instanceof Error ? error.message : "Couldn't clean the script values.");
+      if (force) onNotice(errorNotice(error, "Couldn't clean the script values."));
     } finally {
       setCleaning(false);
     }
@@ -4700,7 +4719,7 @@ function VoicemailsPage({ actionHost, vault, automations, settings, campaigns, d
   const [editing, setEditing] = useState<{ id: string; campaigns: string[]; says: string } | null>(null);
   const usedIn = (id: string) => automations.filter((item) => flowSteps(item).some((step) => step.type === "play" && step.recordingId === id)).map((item) => item.name);
   const act = async (work: () => Promise<unknown>, message: string) => {
-    try { await work(); await onRefresh(); onNotice(message); } catch (cause) { onNotice(cause instanceof Error ? cause.message : "Something went wrong."); }
+    try { await work(); await onRefresh(); onNotice(message); } catch (cause) { onNotice(errorNotice(cause, "Something went wrong.")); }
   };
   const tagged = (item: Recording) => !filter || (filter === "-" ? !item.campaigns?.length : item.campaigns?.includes(filter));
   const shown = vault.filter(tagged);
@@ -6958,11 +6977,7 @@ function Settings({
           : "Connected, but no voice-capable numbers were returned.",
       );
     } catch (error) {
-      onNotice(
-        error instanceof Error
-          ? error.message
-          : "Could not validate the connection.",
-      );
+      onNotice(errorNotice(error, "Could not validate the connection."));
     } finally {
       setBusy(false);
     }
@@ -6979,11 +6994,7 @@ function Settings({
       await onRefresh();
       onNotice("Twilio connection saved with encrypted credentials.");
     } catch (error) {
-      onNotice(
-        error instanceof Error
-          ? error.message
-          : "Could not save the connection.",
-      );
+      onNotice(errorNotice(error, "Could not save the connection."));
     } finally {
       setBusy(false);
     }
@@ -6994,11 +7005,7 @@ function Settings({
       await onRefresh();
       onNotice("Telephony connection removed.");
     } catch (error) {
-      onNotice(
-        error instanceof Error
-          ? error.message
-          : "Could not remove the connection.",
-      );
+      onNotice(errorNotice(error, "Could not remove the connection."));
     }
   };
   const saveBridge = async (event: FormEvent) => {
@@ -7009,7 +7016,7 @@ function Settings({
       await onRefresh();
       onNotice(answerOn === "browser" ? "Saved. You'll talk through this app's microphone and speaker." : answerOn === "voip" ? "Saved. Zoiper will ring first; answer it and the lead is dialed." : "Saved. Your phone will ring first; answer it and the lead is dialed.");
     } catch (error) {
-      onNotice(error instanceof Error ? error.message : "Could not save the calling bridge.");
+      onNotice(errorNotice(error, "Could not save the calling bridge."));
     } finally {
       setBusy(false);
     }
@@ -7307,7 +7314,7 @@ function IncomingSettings({ state, onRefresh, onNotice, incomingActive, onOpenCa
       await api("/api/settings/features", { method: "PATCH", body: JSON.stringify({ incomingCalls: next }) });
       await onRefresh();
       onNotice(next ? "Incoming calls are enabled. Review your routing, then start listening in Calls." : "Incoming calls are off.");
-    } catch (error) { onNotice(error instanceof Error ? error.message : "Could not update incoming calls."); }
+    } catch (error) { onNotice(errorNotice(error, "Could not update incoming calls.")); }
     finally { setBusy(false); }
   };
   return <section className="settings-panel"><span className="panel-kicker">Calling</span><h2>Incoming calls and texts</h2><p>Receive calls in this browser and texts in Unibox. See incoming and missed calls in Calls.</p>
@@ -7338,7 +7345,7 @@ function FeaturePreference({ label, description, setting, enabled, onRefresh, on
     try {
       await api("/api/settings/features", { method: "PATCH", body: JSON.stringify({ [setting]: next }) });
       await onRefresh();
-    } catch (error) { onNotice(error instanceof Error ? error.message : "Couldn't save this setting."); }
+    } catch (error) { onNotice(errorNotice(error, "Couldn't save this setting.")); }
     finally { setBusy(false); }
   };
   return <div className="incoming-preference"><div><b>{label}</b><p>{description}</p></div><FeatureSwitch label={label} checked={enabled} disabled={busy} onChange={(next) => void change(next)} /></div>;
@@ -7764,7 +7771,7 @@ function SettingsPanel({
       await api("/api/settings/fields", { method: "PUT", body: JSON.stringify({ fields: next }) });
       await onRefresh();
     } catch (error) {
-      onNotice(error instanceof Error ? error.message : "Couldn't save the custom fields.");
+      onNotice(errorNotice(error, "Couldn't save the custom fields."));
     }
   };
   // Fields made before they were saved for the company lived only in this browser: move them over once.
@@ -7783,7 +7790,7 @@ function SettingsPanel({
         await onRefresh();
         onNotice(booking.trim() ? "Booking link saved. Book a call opens it during a call." : "Booking link removed.");
       } catch (error) {
-        onNotice(error instanceof Error ? error.message : "Couldn't save the booking link.");
+        onNotice(errorNotice(error, "Couldn't save the booking link."));
       }
     };
     return (
@@ -7798,7 +7805,7 @@ function SettingsPanel({
           </label>
           <div className="settings-form-actions">
             <button className="primary-button" type="submit">Save booking link</button>
-            {bookingUrl && <button type="button" className="quiet-button" onClick={() => openBooking(bookingUrl, "").catch((error) => onNotice(error instanceof Error ? error.message : "Couldn't open the booking page."))}>Preview</button>}
+            {bookingUrl && <button type="button" className="quiet-button" onClick={() => openBooking(bookingUrl, "").catch((error) => onNotice(errorNotice(error, "Couldn't open the booking page.")))}>Preview</button>}
           </div>
         </form>
       </section>
@@ -7872,7 +7879,7 @@ function TeamSettings({ me, workspace, team, emailReady, onRefresh, onNotice }: 
       await onRefresh();
       onNotice(done(result));
     } catch (error) {
-      onNotice(error instanceof Error ? error.message : "That didn't work.");
+      onNotice(errorNotice(error, "That didn't work."));
     }
   };
   const showLink = (who: string, result: LinkResult) => setIssued(result.link ? { who, link: result.link } : null);
@@ -7942,7 +7949,7 @@ function TeamSettings({ me, workspace, team, emailReady, onRefresh, onNotice }: 
 type AdminCompany = { id: string; name: string; people: Member[]; twilio: boolean; email: boolean; gmail: boolean; ai: boolean };
 function useAdminCompanies(onNotice: (message: string) => void) {
   const [companies, setCompanies] = useState<AdminCompany[] | null>(null);
-  const load = () => api<{ companies: AdminCompany[] }>("/api/admin/companies").then((result) => setCompanies(result.companies)).catch((error) => onNotice(error instanceof Error ? error.message : "Couldn't load the companies."));
+  const load = () => api<{ companies: AdminCompany[] }>("/api/admin/companies").then((result) => setCompanies(result.companies)).catch((error) => onNotice(errorNotice(error, "Couldn't load the companies.")));
   useEffect(() => { void load(); }, []);
   return [companies, load] as const;
 }
@@ -7981,7 +7988,7 @@ function CompaniesSettings({ me, workspace, emailReady, onNotice }: { me: Member
       onNotice(done(result));
       return true;
     } catch (error) {
-      onNotice(error instanceof Error ? error.message : "That didn't work.");
+      onNotice(errorNotice(error, "That didn't work."));
       return false;
     }
   };
@@ -8072,7 +8079,7 @@ function CompaniesSettings({ me, workspace, emailReady, onNotice }: { me: Member
                 <div role="cell" className="admin-table__num">{company.people.length}</div>
                 <div role="cell" className="admin-table__chips"><SetupChip on={company.twilio} label="Twilio" /><SetupChip on={company.email || company.gmail} label="Email" /><SetupChip on={company.ai} label="AI" /></div>
                 <div role="cell" className="admin-table__end">
-                  {!yours && !inside && <button type="button" className="quiet-button admin-open" aria-label={`Open ${company.name}`} onClick={() => void switchCompany(company.id).catch((error) => onNotice(error instanceof Error ? error.message : "Couldn't open that company."))}>Open</button>}
+                  {!yours && !inside && <button type="button" className="quiet-button admin-open" aria-label={`Open ${company.name}`} onClick={() => void switchCompany(company.id).catch((error) => onNotice(errorNotice(error, "Couldn't open that company.")))}>Open</button>}
                   <RowMenu label={`Actions for ${company.name}`}>
                     {(close) => (
                       <>
@@ -8107,7 +8114,7 @@ function AdminsSettings({ me, onRefresh, onNotice }: { me: Member; onRefresh: ()
       onNotice(done);
       return true;
     } catch (error) {
-      onNotice(error instanceof Error ? error.message : "That didn't work.");
+      onNotice(errorNotice(error, "That didn't work."));
       return false;
     }
   };
@@ -8208,11 +8215,11 @@ function ServerSettings({ onNotice }: { onNotice: (message: string) => void }) {
   const [replacing, setReplacing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
-  const load = () => api<ServerInfo>("/api/admin/server").then((next) => { setInfo(next); setAddress(next.publicUrl); setClientId(next.gmail.clientId); setSecret(""); setReplacing(false); }).catch((error) => onNotice(error instanceof Error ? error.message : "Couldn't load the server settings."));
+  const load = () => api<ServerInfo>("/api/admin/server").then((next) => { setInfo(next); setAddress(next.publicUrl); setClientId(next.gmail.clientId); setSecret(""); setReplacing(false); }).catch((error) => onNotice(errorNotice(error, "Couldn't load the server settings.")));
   useEffect(() => { void load(); }, []);
   const run = async (work: () => Promise<unknown>, done: string) => {
     setBusy(true);
-    try { await work(); await load(); onNotice(done); } catch (error) { onNotice(error instanceof Error ? error.message : "That didn't work."); } finally { setBusy(false); }
+    try { await work(); await load(); onNotice(done); } catch (error) { onNotice(errorNotice(error, "That didn't work.")); } finally { setBusy(false); }
   };
   if (!info) return <section className="settings-panel admin-page"><p className="field-hint">Loading server settings…</p></section>;
   const askSecret = !info.gmail.saved || replacing;
@@ -8283,7 +8290,7 @@ function ProfileSettings({ me, onRefresh, onNotice, onSignOut }: { me: Member; o
       form?.reset();
       onNotice(done);
     } catch (error) {
-      onNotice(error instanceof Error ? error.message : "Couldn't save that.");
+      onNotice(errorNotice(error, "Couldn't save that."));
     }
   };
   return (
