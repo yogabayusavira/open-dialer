@@ -1,5 +1,8 @@
 /* The finish is opt-in; reduced-transparency users keep the original opaque surfaces. */
-.appearance-glass { margin-top: var(--space-5); }
+.appearance-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--space-3); }
+.appearance-heading h2 { margin: 0; }
+.appearance-controls { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: var(--space-3) var(--space-4); }
+.appearance-glass { display: flex; align-items: center; gap: var(--space-3); }
 :is(.campaigns-head, .scripts-page__lede, .scripts-campaign > header, .pipeline-header, .pipeline-stage-nav, .calls-page__header, .analytics-head, .analytics-definition, .unibox__intro, .settings-tabs, .settings-nav) {
   padding: var(--space-4);
   border: 1px solid var(--color-border);
@@ -13,8 +16,7 @@
 .settings-card, .settings-panel { border-radius: var(--radius-surface); }
 .settings-nav__group > span { color: var(--color-text-muted); }
 html[data-wallpaper="custom"] .app-shell { background-image: var(--wallpaper-image) !important; background-size: cover !important; background-position: center !important; background-repeat: no-repeat !important; background-attachment: fixed !important; }
-.wallpaper-settings { display: grid; gap: var(--space-3); margin-top: var(--space-5); padding: var(--space-4); border: 1px solid var(--color-border); border-radius: var(--radius-surface); }
-.wallpaper-settings p { margin: var(--space-1) 0 0; color: var(--color-text-muted); font-size: var(--font-size-meta); }
+.wallpaper-settings { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3); }
 .wallpaper-settings__actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .wallpaper-settings__upload { display: inline-flex; align-items: center; cursor: pointer; }
 .wallpaper-settings__upload input { position: absolute; width: 1px; height: 1px; opacity: 0; }
