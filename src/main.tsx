@@ -14,6 +14,7 @@ import {
   ChevronLeft,
   ChevronRight,
   CalendarDays,
+  Captions,
   CircleAlert,
   ClipboardList,
   ExternalLink,
@@ -554,7 +555,7 @@ function AutoDialBar({ next, onPause, onSkip, onCallNow, onStop }: { next: { lea
   );
 }
 
-function InCallBar({ active, onMute, onHangUp, onBook, onMessage, voicemail, onDropVoicemail }: { active: ActiveCall; onMute: () => void; onHangUp: () => void; onBook: () => void; onMessage: (channel: "sms" | "email") => void; voicemail: string | null; onDropVoicemail: () => Promise<void> }) {
+function InCallBar({ active, onMute, onHangUp, onBook, onMessage, voicemail, onDropVoicemail, scriptOpen, transcriptOpen, onToggleScript, onToggleTranscript }: { scriptOpen: boolean; transcriptOpen: boolean; onToggleScript: () => void; onToggleTranscript: () => void; active: ActiveCall; onMute: () => void; onHangUp: () => void; onBook: () => void; onMessage: (channel: "sms" | "email") => void; voicemail: string | null; onDropVoicemail: () => Promise<void> }) {
   const [dropping, setDropping] = useState(false);
   const [audioOpen, setAudioOpen] = useState(false);
   const [micError, setMicError] = useState("");
@@ -632,18 +633,18 @@ function InCallBar({ active, onMute, onHangUp, onBook, onMessage, voicemail, onD
         </div>
       </div>
       <div className="in-call-bar__actions">
-        <button type="button" className="quiet-button" onClick={onMute} disabled={active.status !== "in-call"} aria-pressed={active.muted}>
-          {active.muted ? <MicOff size={16} /> : <Mic size={16} />} {active.muted ? "Unmute" : "Mute"}
+        <button type="button" className="quiet-button" onClick={onToggleScript} aria-pressed={scriptOpen} aria-label="Script" title="Script"><ScrollText size={16} /><span className="in-call-bar__label">Script</span></button>
+        <button type="button" className="quiet-button" onClick={onToggleTranscript} aria-pressed={transcriptOpen} aria-label="Transcript" title="Transcript"><Captions size={16} /><span className="in-call-bar__label">Transcript</span></button>
+        <button type="button" className="quiet-button" onClick={() => onMessage("sms")} aria-label="Text" title="Text"><MessageSquare size={16} /><span className="in-call-bar__label">Text</span></button>
+        <button type="button" className="quiet-button" onClick={() => onMessage("email")} aria-label="Email" title="Email"><Mail size={16} /><span className="in-call-bar__label">Email</span></button>
+        <button type="button" className="quiet-button" onClick={onBook} aria-label="Book" title="Book"><CalendarPlus size={16} /><span className="in-call-bar__label">Book</span></button>
+        <button type="button" className="quiet-button" onClick={onMute} disabled={active.status !== "in-call"} aria-pressed={active.muted} aria-label={active.muted ? "Unmute" : "Mute"} title={active.muted ? "Unmute" : "Mute"}>
+          {active.muted ? <MicOff size={16} /> : <Mic size={16} />} <span className="in-call-bar__label">{active.muted ? "Unmute" : "Mute"}</span>
         </button>
-        <button type="button" className="quiet-button" onClick={() => setKeypadOpen((open) => !open)} disabled={!live} aria-expanded={keypadOpen}>
-          <Grid3x3 size={16} /> Keypad
+        <button type="button" className="quiet-button" onClick={() => setKeypadOpen((open) => !open)} disabled={!live} aria-expanded={keypadOpen} aria-label="Keypad" title="Keypad">
+          <Grid3x3 size={16} /><span className="in-call-bar__label">Keypad</span>
         </button>
-        <button type="button" className="quiet-button" onClick={onBook}>
-          <CalendarPlus size={16} /> Book
-        </button>
-        <button type="button" className="quiet-button" onClick={() => onMessage("sms")}><MessageSquare size={16} /> Text</button>
-        <button type="button" className="quiet-button" onClick={() => onMessage("email")}><Mail size={16} /> Email</button>
-        {voicemail && <button type="button" className="quiet-button" disabled={!live || dropping} title={`At the beep: plays "${voicemail}" into their voicemail, hangs up and logs a voicemail`} onClick={() => { setDropping(true); void onDropVoicemail().finally(() => setDropping(false)); }}><MessageSquare size={16} /> {dropping ? "Dropping…" : "Voicemail"}</button>}
+        {voicemail && <button type="button" className="quiet-button" disabled={!live || dropping} aria-label={dropping ? "Dropping voicemail" : "Voicemail"} title={`At the beep: plays "${voicemail}" into their voicemail, hangs up and logs a voicemail`} onClick={() => { setDropping(true); void onDropVoicemail().finally(() => setDropping(false)); }}><Voicemail size={16} /><span className="in-call-bar__label">{dropping ? "Dropping…" : "Voicemail"}</span></button>}
         <div className="in-call-bar__audio">
           <button type="button" className="quiet-button icon-button" onClick={() => setAudioOpen((open) => !open)} aria-expanded={audioOpen} aria-label="Microphone" title="Microphone"><Volume2 size={16} /></button>
           {audioOpen && (
@@ -662,8 +663,8 @@ function InCallBar({ active, onMute, onHangUp, onBook, onMessage, voicemail, onD
             </div>
           )}
         </div>
-        <button type="button" className="hang-up-button" onClick={onHangUp}>
-          <PhoneOff size={16} /> Hang up
+        <button type="button" className="hang-up-button" onClick={onHangUp} aria-label="Hang up" title="Hang up">
+          <PhoneOff size={16} /><span className="in-call-bar__label">Hang up</span>
         </button>
       </div>
       {keypadOpen && live && (
@@ -1181,7 +1182,16 @@ function App() {
   }).format(new Date());
 
   const [activeCall, setActiveCall] = useState<ActiveCall | null>(null);
-  const [messageDraft, setMessageDraft] = useState<{ lead: Lead; channel: "sms" | "email"; campaign: string } | null>(null);
+  const [scriptOpen, setScriptOpen] = useState(false);
+  const [transcriptOpen, setTranscriptOpen] = useState(false);
+  const [widgetOrder, setWidgetOrder] = useState<string[]>([]);
+  useEffect(() => { if (!activeCall) { setScriptOpen(false); setTranscriptOpen(false); setWidgetOrder([]); } }, [Boolean(activeCall)]);
+  const [messageDrafts, setMessageDrafts] = useState<{ lead: Lead; channel: "sms" | "email"; campaign: string }[]>([]);
+  const openLeadMessage = (lead: Lead, channel: "sms" | "email") => {
+    const key = `${lead.id}:${channel}`;
+    if (activeCall) setWidgetOrder((order) => order.includes(key) ? order : [...order, key]);
+    setMessageDrafts((drafts) => drafts.some((draft) => draft.lead.id === lead.id && draft.channel === channel) ? drafts : [...drafts, { lead, channel, campaign: messageCampaign(lead) }]);
+  };
   const [pendingCampaignScreen, setPendingCampaignScreen] = useState<"queue" | "scripts" | null>(null);
   const [incoming, setIncoming] = useState<IncomingCall | null>(null);
   const [listening, setListening] = useState<"off" | "connecting" | "ready" | "error">("off");
@@ -1625,7 +1635,7 @@ function App() {
           {nav.map(({ id, key, label, icon: Icon, group }, index, list) => (
             <Fragment key={id}>
               {group && group !== list[index - 1]?.group && (group !== "campaign" ? <div className="nav-group">{group}</div> : campaigns.length
-                ? <SidebarCampaignPicker campaigns={campaigns} value={allPicked ? allCampaignsValue : singleCampaign} onChange={(name) => { setPendingCampaignScreen(null); setCampaign(name); if (screen === "queue" && !activeCall && name !== allCampaignsValue) setSelectedId(callQueue(state.leads.filter((lead) => lead.campaigns?.includes(name)), state.calls)[0]?.id || null); }} />
+                ? <SidebarCampaignPicker campaigns={campaigns} value={allPicked ? allCampaignsValue : singleCampaign} onChange={(name) => { setCampaign(name); if (name !== allCampaignsValue && pendingCampaignScreen) { if (pendingCampaignScreen === "queue") setSelectedId(callQueue(state.leads.filter((lead) => lead.campaigns?.includes(name)), state.calls)[0]?.id || null); setScreen(pendingCampaignScreen); } else if (screen === "queue" && !activeCall && name !== allCampaignsValue) setSelectedId(callQueue(state.leads.filter((lead) => lead.campaigns?.includes(name)), state.calls)[0]?.id || null); setPendingCampaignScreen(null); }} />
                 : <button type="button" className="quiet-button sidebar-campaign sidebar-campaign--new" onClick={() => editCampaign("", "general")}><Plus size={16} aria-hidden="true" /> New campaign</button>)}
               <button
                 data-tour={`nav-${key}`}
@@ -1693,8 +1703,10 @@ function App() {
         </header>}
         {activeCall && (
           <InCallBar
+            scriptOpen={scriptOpen} transcriptOpen={transcriptOpen}
+            onToggleScript={() => { setWidgetOrder((order) => scriptOpen ? order.filter((item) => item !== "script") : [...order, "script"]); setScriptOpen(!scriptOpen); }} onToggleTranscript={() => { setWidgetOrder((order) => transcriptOpen ? order.filter((item) => item !== "transcript") : [...order, "transcript"]); setTranscriptOpen(!transcriptOpen); }}
             active={activeCall}
-            onMessage={(channel) => setMessageDraft({ lead: activeCall.lead, channel, campaign: messageCampaign(activeCall.lead) })}
+            onMessage={(channel) => openLeadMessage(activeCall.lead, channel)}
             onMute={() => {
               if (!activeCall.call) return;
               activeCall.call.mute(!activeCall.muted);
@@ -1755,9 +1767,8 @@ function App() {
           <div className="incoming-call__actions">{incoming.answered ? <><button type="button" className="quiet-button" aria-pressed={incoming.muted} onClick={() => { incoming.call.mute(!incoming.muted); setIncoming({ ...incoming, muted: !incoming.muted }); }}>{incoming.muted ? "Unmute" : "Mute"}</button><button type="button" className="quiet-button" onClick={() => incoming.call.disconnect()}>Hang up</button></> : <><button type="button" className="quiet-button" onClick={() => incoming.call.reject()}>Decline</button><button type="button" className="primary-button" onClick={() => incoming.call.accept()}>Answer</button></>}</div>
         </div>}
         <div className="page-enter" key={`content-${screen}`}>
-        {screen === "queue" && activeCall && <CallWorkspace lead={state.leads.find((lead) => lead.id === activeCall.lead.id) || activeCall.lead} callId={activeCall.callId} campaign={lastStartedCall.current?.leadId === activeCall.lead.id ? lastStartedCall.current.campaign : singleCampaign} settings={state.campaignSettings || {}} automations={state.automations || []} transcription={featuresOf(state).transcription} captions={featuresOf(state).captions} onEditScript={editCampaign} onOpenPdf={setPdfFor} />}
         {screen === "queue" && !activeCall && allPicked && <section className="dash-empty"><h1>Choose a campaign</h1><p>Select a campaign before starting the dialer.</p><button type="button" className="primary-button" onClick={() => { setPendingCampaignScreen("queue"); setScreen("campaigns"); }}>View campaigns</button></section>}
-        {screen === "queue" && !activeCall && !allPicked && scopedSelected && (
+        {screen === "queue" && !allPicked && scopedSelected && (
           <Queue
             state={dialerScoped}
             campaign={singleCampaign}
@@ -1774,6 +1785,7 @@ function App() {
             onSelect={setSelectedId}
             onPrepare={prepareCall}
             calling={Boolean(activeCall)}
+            onCompose={openLeadMessage}
             onRecord={(lead) => setOutcomeLead(lead)}
             onDnc={setDnc}
             onEdit={setEditLead}
@@ -1882,7 +1894,7 @@ function App() {
           />
         )}
         {screen === "analytics" && <Analytics calls={scoped.calls} team={state.team} isOwner={state.me.role === "owner"} campaign={activeCampaign} onOpenCalls={() => setScreen("calls")} />}
-        {screen === "unibox" && <Unibox messages={state.messages || []} leads={state.leads} onRefresh={refresh} onCompose={(lead, channel) => setMessageDraft({ lead, channel, campaign: messageCampaign(lead) })} onOpenLead={(id) => { setSelectedId(id); setScreen("queue"); }} onSetup={() => { setSettingsPage({ page: "incoming", key: Date.now() }); setScreen("settings"); }} />}
+        {screen === "unibox" && <Unibox messages={state.messages || []} leads={state.leads} onRefresh={refresh} onCompose={openLeadMessage} onOpenLead={(id) => { setSelectedId(id); setScreen("queue"); }} onSetup={() => { setSettingsPage({ page: "incoming", key: Date.now() }); setScreen("settings"); }} />}
         {screen === "home" && (
           <Home
             state={state}
@@ -1899,8 +1911,6 @@ function App() {
         {screen === "campaigns" && (
           <Campaigns
             leads={state.leads}
-            selected={allPicked ? allCampaignsValue : singleCampaign}
-            onPick={(name) => { setCampaign(name); if (name !== allCampaignsValue && pendingCampaignScreen) { if (pendingCampaignScreen === "queue") { const first = callQueue(state.leads.filter((lead) => lead.campaigns?.includes(name)), state.calls)[0]; setSelectedId(first?.id || null); } setScreen(pendingCampaignScreen); setPendingCampaignScreen(null); } }}
             onStart={startCampaign}
             onView={(name) => { setCampaign(name); setScreen("leads"); }}
             onStage={(name) => { setCampaign(name); setScreen("pipeline"); }}
@@ -1974,7 +1984,10 @@ function App() {
         setOutcomeLead(null);
         advanceFrom(await refresh(), outcomeLead, `${outcome} saved for ${leadLabel(outcomeLead)}.`);
       }} />}
-      {messageDraft && <LeadMessageComposer key={`${messageDraft.lead.id}:${messageDraft.channel}`} lead={messageDraft.lead} channel={messageDraft.channel} campaign={messageDraft.campaign} gmail={state.gmail} sender={state.email?.effectiveFrom || ""} center={screen === "unibox" && messageDraft.channel === "email" && !activeCall} onClose={() => setMessageDraft(null)} onSent={() => { setMessageDraft(null); setNotice(messageDraft.channel === "sms" ? "Text submitted to Twilio." : "Email submitted."); void refresh(); }} />}
+      <CallWidgetDock active={Boolean(activeCall)} count={(activeCall ? Number(scriptOpen) + Number(transcriptOpen) : 0) + messageDrafts.length}>
+        {activeCall && (scriptOpen || transcriptOpen) && <CallWorkspace scriptOpen={scriptOpen} transcriptOpen={transcriptOpen} widgetOrder={widgetOrder} lead={state.leads.find((lead) => lead.id === activeCall.lead.id) || activeCall.lead} callId={activeCall.callId} campaign={lastStartedCall.current?.leadId === activeCall.lead.id ? lastStartedCall.current.campaign : singleCampaign} settings={state.campaignSettings || {}} automations={state.automations || []} transcription={featuresOf(state).transcription} captions={featuresOf(state).captions} onEditScript={editCampaign} onOpenPdf={setPdfFor} />}
+        {messageDrafts.map((draft) => <LeadMessageComposer key={`${draft.lead.id}:${draft.channel}`} lead={draft.lead} channel={draft.channel} campaign={draft.campaign} gmail={state.gmail} sender={state.email?.effectiveFrom || ""} inCall={Boolean(activeCall)} order={widgetOrder.indexOf(`${draft.lead.id}:${draft.channel}`)} center={screen === "unibox" && draft.channel === "email" && !activeCall} onClose={() => { setWidgetOrder((order) => order.filter((item) => item !== `${draft.lead.id}:${draft.channel}`)); setMessageDrafts((drafts) => drafts.filter((item) => item !== draft)); }} onSent={() => { setWidgetOrder((order) => order.filter((item) => item !== `${draft.lead.id}:${draft.channel}`)); setMessageDrafts((drafts) => drafts.filter((item) => item !== draft)); setNotice(draft.channel === "sms" ? "Text submitted to Twilio." : "Email submitted."); void refresh(); }} />)}
+      </CallWidgetDock>
       {bookingCheck && <BookingChecklist lead={bookingCheck.lead} campaign={bookingCheck.campaign} criteria={bookingCheck.criteria} onClose={() => setBookingCheck(null)} onBook={() => { const url = state.settings?.bookingUrl; if (!url) return showError("Add your Calendly or Cal.com link first: Settings → General → Booking link."); setBookingCheck(null); void openBooking(url, bookingCheck.lead.name).catch((error) => showError(error instanceof Error ? error.message : "Couldn't open the booking page.")); }} />}
       {editLead && <LeadForm lead={editLead} campaigns={campaigns} fields={state.settings?.fields} onClose={() => setEditLead(null)} onSaved={async () => { setEditLead(null); await refresh(); setNotice("Lead updated."); }} onDeleted={async () => { const name = leadLabel(editLead); setEditLead(null); if (selectedId === editLead.id) setSelectedId(null); await refresh(); setNotice(`${name} deleted.`); }} />}
       {tourAt !== null && <SetupTour steps={setupSteps(state, localSetup)} start={tourAt} onScreen={setScreen} onClose={() => setTourAt(null)} />}
@@ -1990,7 +2003,7 @@ const composerSizes = [["Small", "2"], ["Normal", "3"], ["Large", "5"], ["Huge",
 const composerColors = ["#000000", "#5f6368", "#d93025", "#e37400", "#188038", "#1a73e8", "#8430ce", "#ffffff"];
 const composerAligns = [["justifyLeft", "Align left", AlignLeft], ["justifyCenter", "Center", AlignCenter], ["justifyRight", "Align right", AlignRight]] as const;
 const composerToggles = ["bold", "italic", "underline", "insertOrderedList", "insertUnorderedList"];
-function LeadMessageComposer({ lead, channel, campaign, gmail, sender, center, onClose, onSent }: { lead: Lead; channel: "sms" | "email"; campaign: string; gmail?: State["gmail"]; sender: string; center?: boolean; onClose: () => void; onSent: () => void }) {
+function LeadMessageComposer({ lead, channel, campaign, gmail, sender, center, inCall, order, onClose, onSent }: { lead: Lead; channel: "sms" | "email"; campaign: string; gmail?: State["gmail"]; sender: string; center?: boolean; inCall?: boolean; order: number; onClose: () => void; onSent: () => void }) {
   const emailKey = Object.keys(lead.details || {}).find((key) => ["email", "emailaddress"].includes(key.toLowerCase().replace(/[^a-z0-9]/g, "")));
   const [to, setTo] = useState(channel === "sms" ? lead.phone : emailKey ? lead.details?.[emailKey] || "" : "");
   const [subject, setSubject] = useState("");
@@ -2002,7 +2015,7 @@ function LeadMessageComposer({ lead, channel, campaign, gmail, sender, center, o
   const [recipientsOpen, setRecipientsOpen] = useState(channel === "sms" || !to);
   const [text, setText] = useState("");
   const [active, setActive] = useState<string[]>([]);
-  const [view, setView] = useState<"normal" | "min" | "max">("max");
+  const [view, setView] = useState<"normal" | "min" | "max">(inCall ? "normal" : "max");
   // During a call the composer sits just above the in-call bar (whose height changes as it wraps), never over it.
   const [barSpace, setBarSpace] = useState(0);
   useEffect(() => {
@@ -2016,6 +2029,7 @@ function LeadMessageComposer({ lead, channel, campaign, gmail, sender, center, o
   }, []);
   const [toolbar, setToolbar] = useState(true);
   const [menu, setMenu] = useState<"font" | "size" | "color" | "align" | null>(null);
+  const [moreFormatting, setMoreFormatting] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const editor = useRef<HTMLDivElement>(null);
@@ -2027,7 +2041,7 @@ function LeadMessageComposer({ lead, channel, campaign, gmail, sender, center, o
     document.addEventListener("selectionchange", check);
     return () => document.removeEventListener("selectionchange", check);
   }, [email]);
-  const format = (command: string, value?: string) => { editor.current?.focus(); document.execCommand(command, false, value); setText(editor.current?.innerText || ""); setMenu(null); };
+  const format = (command: string, value?: string) => { editor.current?.focus(); document.execCommand(command, false, value); setText(editor.current?.innerText || ""); setMenu(null); setMoreFormatting(false); };
   const addLink = () => {
     const url = window.prompt("Link address (https://...)", "https://");
     if (url && /^(https?:\/\/|mailto:)\S+$/i.test(url.trim())) format("createLink", url.trim());
@@ -2041,13 +2055,14 @@ function LeadMessageComposer({ lead, channel, campaign, gmail, sender, center, o
     try { await api("/api/lead-message", { method: "POST", body: JSON.stringify({ leadId: lead.id, channel, campaign, to, cc, bcc, from, subject, text: body, ...(email ? { html: editor.current?.innerHTML || "" } : {}) }) }); onSent(); }
     catch (cause) { setError(cause instanceof Error ? cause.message : "Could not send the message."); setBusy(false); }
   };
-  const sendKey = (event: ReactKeyboardEvent) => { if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) { event.preventDefault(); void submit(); } if (event.key === "Escape" && menu) setMenu(null); };
+  const sendKey = (event: ReactKeyboardEvent) => { if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) { event.preventDefault(); void submit(); } if (event.key === "Escape") { setMenu(null); setMoreFormatting(false); } };
   const keep = (event: ReactMouseEvent) => event.preventDefault(); // toolbar clicks keep the text selection
   const tool = (label: string, Icon: typeof Bold, onClick: () => void, on = false) => <button type="button" className={`composer__icon${on ? " is-on" : ""}`} aria-label={label} title={label} aria-pressed={on || undefined} onMouseDown={keep} onClick={onClick}><Icon size={17} /></button>;
   const dropdown = (name: NonNullable<typeof menu>, label: string, face: ReactNode) => <button type="button" className={`composer__drop${menu === name ? " is-on" : ""}`} aria-label={label} title={label} aria-expanded={menu === name} onMouseDown={keep} onClick={() => setMenu(menu === name ? null : name)}>{face}<ChevronDown size={13} aria-hidden="true" /></button>;
-  return <form className={`composer composer--${view}${barSpace ? " is-above-call" : ""}${center && view === "max" && !barSpace ? " is-centered" : ""}`} style={{ "--call-bar-space": `${barSpace}px` } as CSSProperties} role="dialog" aria-labelledby="composer-title" onSubmit={(event) => void submit(event)} onKeyDown={sendKey}>
+  const titleId = `composer-title-${lead.id}-${channel}`;
+  return <form className={`composer composer--${view}${barSpace ? " is-above-call" : ""}${center && view === "max" && !barSpace ? " is-centered" : ""}`} style={{ "--call-bar-space": `${barSpace}px`, order } as CSSProperties} role="dialog" aria-labelledby={titleId} onSubmit={(event) => void submit(event)} onKeyDown={sendKey}>
     <header className="composer__bar" onClick={() => view === "min" && setView("normal")}>
-      <b id="composer-title">{email ? "New Message" : "New Text"}</b>
+      <b id={titleId}>{email ? "New Email" : "New Text"}</b>
       {campaign && <span className="campaign-tag" title="Unibox tags this conversation with the campaign">{campaign}</span>}
       <span className="composer__bar-actions">
         <button type="button" className="composer__icon" aria-label={view === "min" ? "Expand" : "Minimize"} title={view === "min" ? "Expand" : "Minimize"} onClick={(event) => { event.stopPropagation(); setView(view === "min" ? "normal" : "min"); }}><Minus size={16} /></button>
@@ -2055,7 +2070,7 @@ function LeadMessageComposer({ lead, channel, campaign, gmail, sender, center, o
         <button type="button" className="composer__icon" aria-label="Close" title="Close" disabled={busy} onClick={(event) => { event.stopPropagation(); onClose(); }}><X size={17} /></button>
       </span>
     </header>
-    {view !== "min" && <>
+    <div className="composer__content" hidden={view === "min"}>
       {/* Like Gmail: one "Recipients" line until you click it, then From (aliases) and To with Cc / Bcc. */}
       {email && !recipientsOpen
         ? <button type="button" className="composer__line composer__recipients" onClick={() => setRecipientsOpen(true)}>{to ? <span className="composer__recipients-value">{[to, cc, bcc].filter(Boolean).join(", ")}</span> : <span className="composer__placeholder">Recipients</span>}</button>
@@ -2071,33 +2086,34 @@ function LeadMessageComposer({ lead, channel, campaign, gmail, sender, center, o
         </>}
       {email && <label className="composer__line"><span className="sr-only">Subject</span><input value={subject} onChange={(event) => setSubject(event.target.value)} maxLength={200} required placeholder="Subject" autoFocus={Boolean(to)} /></label>}
       {email
-        ? <div ref={editor} className="composer__body composer__editor" contentEditable={!busy} role="textbox" aria-multiline="true" aria-label="Message" data-empty={!text.trim() || undefined} onInput={() => setText(editor.current?.innerText || "")} onFocus={() => setMenu(null)} suppressContentEditableWarning />
+        ? <div ref={editor} className="composer__body composer__editor" contentEditable={!busy} role="textbox" aria-multiline="true" aria-label="Message" data-empty={!text.trim() || undefined} onInput={() => setText(editor.current?.innerText || "")} onFocus={() => { setMenu(null); setMoreFormatting(false); }} suppressContentEditableWarning />
         : <textarea className="composer__body" value={text} onChange={(event) => setText(event.target.value)} maxLength={1600} required aria-label="Message" placeholder="Write your text" autoFocus={Boolean(to)} />}
       {error && <p className="form-error composer__error" role="alert">{error}</p>}
       {email && toolbar && <div className="composer__format" role="toolbar" aria-label="Formatting">
         {tool("Undo (Ctrl+Z)", Undo2, () => format("undo"))}
         {tool("Redo (Ctrl+Y)", Redo2, () => format("redo"))}
         <i className="composer__sep" />
-        <span className="composer__menu-wrap">{dropdown("font", "Font", <span className="composer__font-name">Sans Serif</span>)}
-          {menu === "font" && <span className="composer__menu" role="menu">{composerFonts.map(([label, face]) => <button key={face} type="button" role="menuitem" style={{ fontFamily: face }} onMouseDown={keep} onClick={() => format("fontName", face)}>{label}</button>)}</span>}</span>
-        <i className="composer__sep" />
-        <span className="composer__menu-wrap">{dropdown("size", "Size", <TextSize size={17} />)}
-          {menu === "size" && <span className="composer__menu" role="menu">{composerSizes.map(([label, size]) => <button key={size} type="button" role="menuitem" className={`composer__size composer__size--${size}`} onMouseDown={keep} onClick={() => format("fontSize", size)}>{label}</button>)}</span>}</span>
-        <i className="composer__sep" />
         {tool("Bold (Ctrl+B)", Bold, () => format("bold"), active.includes("bold"))}
         {tool("Italic (Ctrl+I)", Italic, () => format("italic"), active.includes("italic"))}
         {tool("Underline (Ctrl+U)", Underline, () => format("underline"), active.includes("underline"))}
+        <span className="composer__menu-wrap composer__more-wrap">
+          <button type="button" className={`composer__icon${moreFormatting ? " is-on" : ""}`} aria-label="More formatting options" title="More formatting options" aria-expanded={moreFormatting} onMouseDown={keep} onClick={() => { setMoreFormatting(!moreFormatting); setMenu(null); }}><MoreHorizontal size={17} /></button>
+          {moreFormatting && <span className="composer__menu composer__menu--more" role="group" aria-label="More formatting options">
+        <span className="composer__menu-wrap">{dropdown("font", "Font", <span className="composer__font-name">Sans Serif</span>)}
+          {menu === "font" && <span className="composer__menu" role="menu">{composerFonts.map(([label, face]) => <button key={face} type="button" role="menuitem" style={{ fontFamily: face }} onMouseDown={keep} onClick={() => format("fontName", face)}>{label}</button>)}</span>}</span>
+        <span className="composer__menu-wrap">{dropdown("size", "Size", <TextSize size={17} />)}
+          {menu === "size" && <span className="composer__menu" role="menu">{composerSizes.map(([label, size]) => <button key={size} type="button" role="menuitem" className={`composer__size composer__size--${size}`} onMouseDown={keep} onClick={() => format("fontSize", size)}>{label}</button>)}</span>}</span>
         <span className="composer__menu-wrap">{dropdown("color", "Text colour", <Baseline size={17} />)}
           {menu === "color" && <span className="composer__menu composer__swatches" role="menu">{composerColors.map((color) => <button key={color} type="button" role="menuitem" aria-label={color} title={color} style={{ background: color }} onMouseDown={keep} onClick={() => format("foreColor", color)} />)}</span>}</span>
-        <i className="composer__sep" />
         <span className="composer__menu-wrap">{dropdown("align", "Align", <AlignLeft size={17} />)}
           {menu === "align" && <span className="composer__menu composer__menu--row" role="menu">{composerAligns.map(([command, label, Icon]) => <button key={command} type="button" role="menuitem" className="composer__icon" aria-label={label} title={label} onMouseDown={keep} onClick={() => format(command)}><Icon size={17} /></button>)}</span>}</span>
         {tool("Numbered list", ListOrdered, () => format("insertOrderedList"), active.includes("insertOrderedList"))}
         {tool("Bulleted list", ListBullets, () => format("insertUnorderedList"), active.includes("insertUnorderedList"))}
         {tool("Indent less", IndentDecrease, () => format("outdent"))}
         {tool("Indent more", IndentIncrease, () => format("indent"))}
-        <i className="composer__sep" />
         {tool("Remove formatting", RemoveFormatting, () => format("removeFormat"))}
+          </span>}
+        </span>
       </div>}
       <footer className="composer__tools">
         <button type="submit" className="composer__send" disabled={busy}>{busy ? "Sending..." : "Send"}</button>
@@ -2107,7 +2123,7 @@ function LeadMessageComposer({ lead, channel, campaign, gmail, sender, center, o
         </> : <small className="composer__count">{text.length} / 1600{text.length > 160 ? ` · ${Math.ceil(text.length / 153)} texts` : ""}</small>}
         <button type="button" className="composer__icon composer__discard" aria-label="Discard draft" title="Discard draft" disabled={busy} onClick={onClose}><Trash2 size={17} /></button>
       </footer>
-    </>}
+    </div>
   </form>;
 }
 
@@ -2441,6 +2457,7 @@ function StateTileMap({ leads, current, zone, region, onPick, disabled, now }: {
   const size = 22, gap = 3;
   return (
     <svg className="state-map" viewBox={`0 0 ${11 * (size + gap) - gap} ${8 * (size + gap) - gap}`} role="group" aria-label="Filter the calling queue by state">
+      <defs><linearGradient id="state-map-glass" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="white" stopOpacity=".32" /><stop offset=".55" stopColor="white" stopOpacity=".04" /><stop offset="1" stopColor="white" stopOpacity=".1" /></linearGradient></defs>
       {stateTiles.map(([code, col, row]) => {
         const count = counts.get(code) || 0;
         const localZones = [...(zonesByState.get(code) || [])];
@@ -2450,6 +2467,7 @@ function StateTileMap({ leads, current, zone, region, onPick, disabled, now }: {
           <g key={code} className={[code === current && "is-current", zone && zonesByState.get(code)?.has(zone) && "in-zone", count && "has-leads", region?.kind === "state" && region.value === code && "is-filtered"].filter(Boolean).join(" ")} {...(count && !disabled ? { role: "button", tabIndex: 0, "aria-label": description, "aria-pressed": region?.kind === "state" && region.value === code, onClick: () => onPick(code), onKeyDown: (event: React.KeyboardEvent<SVGGElement>) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onPick(code); } } } : { "aria-hidden": true })}>
             <title>{description}</title>
             <rect x={col * (size + gap)} y={row * (size + gap)} width={size} height={size} rx={4} />
+            <rect className="state-map__shine" x={col * (size + gap)} y={row * (size + gap)} width={size} height={size} rx={4} />
             {count > 0 && <text x={col * (size + gap) + size / 2} y={row * (size + gap) + size / 2} textAnchor="middle" dominantBaseline="central" aria-hidden="true">{code}</text>}
           </g>
         );
@@ -3081,6 +3099,7 @@ function Queue({
   selected,
   onSelect,
   onPrepare,
+  onCompose,
   onRecord,
   onDnc,
   onEdit,
@@ -3114,6 +3133,7 @@ function Queue({
   selected: Lead;
   onSelect: (id: string) => void;
   onPrepare: (lead: Lead) => void;
+  onCompose: (lead: Lead, channel: "sms" | "email") => void;
   onRecord: (lead: Lead) => void;
   onDnc: (lead: Lead, value: boolean) => void;
   onEdit: (lead: Lead) => void;
@@ -3316,6 +3336,8 @@ function Queue({
               <button className="call-button" onClick={() => onPrepare(selected)} disabled={selected.dnc || calling}>
                 <Phone size={17} /> {state.connection ? "Call lead" : "Call via Twilio"}
               </button>
+              <button type="button" className="icon-button" onClick={() => onCompose(selected, "sms")} aria-label="Send SMS" title="Send SMS"><MessageSquare size={17} /></button>
+              <button type="button" className="icon-button" onClick={() => onCompose(selected, "email")} aria-label="Send email" title="Send email"><Mail size={17} /></button>
               <button className="quiet-button" onClick={() => onRecord(selected)}>Log outcome</button>
             </div>
             {(() => {
@@ -5035,7 +5057,7 @@ function allCampaigns(leads: Lead[], settings: Record<string, CampaignSettings>)
   return [...new Set([...campaignsOf(leads), ...Object.keys(settings)])].sort((left, right) => left.localeCompare(right));
 }
 
-function Campaigns({ leads, selected, onPick, onStart, onView, onStage, onImport, settings, onScript }: { leads: Lead[]; selected: string; onPick: (name: string) => void; onStart: (name: string) => void; onView: (name: string) => void; onStage: (name: string) => void; onImport: (name?: string) => void; settings: Record<string, CampaignSettings>; onScript: (name: string) => void }) {
+function Campaigns({ leads, onStart, onView, onStage, onImport, settings, onScript }: { leads: Lead[]; onStart: (name: string) => void; onView: (name: string) => void; onStage: (name: string) => void; onImport: (name?: string) => void; settings: Record<string, CampaignSettings>; onScript: (name: string) => void }) {
   const names = allCampaigns(leads, settings);
   const [visibleCount, setVisibleCount] = useState(20);
   const untagged = leads.filter((lead) => !lead.campaigns?.length).length;
@@ -5057,9 +5079,8 @@ function Campaigns({ leads, selected, onPick, onStart, onView, onStage, onImport
                 {leadStages.map((stage) => <div key={stage}><dt><button type="button" className="stretch-link" onClick={() => onStage(name)} title={`Open ${name} on the pipeline`}><Dots tones={[campaignStageTone[stage]]} />{stage === "Meeting booked" ? "Meetings" : stage}</button></dt><dd>{items.filter((lead) => lead.status === stage).length}</dd></div>)}
               </dl>
               <div className="campaign-card__actions">
-                <button type="button" className="text-link" aria-pressed={selected === name} onClick={() => onPick(name)}>{selected === name ? "Selected" : "Select campaign"}</button>
-                <button type="button" className="text-link" data-tour="campaign-settings" onClick={() => onScript(name)}><SlidersHorizontal size={14} aria-hidden="true" /> Settings</button>
-                {items.length ? <button type="button" className="text-link" onClick={() => onView(name)}>View leads</button> : null}
+                <button type="button" className="icon-button" data-tour="campaign-settings" aria-label={`Settings for ${name}`} title="Campaign settings" onClick={() => onScript(name)}><SlidersHorizontal size={16} aria-hidden="true" /></button>
+                {items.length ? <button type="button" className="icon-button" aria-label={`View leads in ${name}`} title="View leads" onClick={() => onView(name)}><Users size={16} aria-hidden="true" /></button> : null}
                 {items.length
                   ? <button type="button" className="primary-button" disabled={!toCall} onClick={() => onStart(name)}><PhoneCall size={16} aria-hidden="true" /> Start calling ({toCall})</button>
                   : <button type="button" className="primary-button" onClick={() => onImport(name)}><FileUp size={16} aria-hidden="true" /> Import leads</button>}
@@ -6828,7 +6849,17 @@ function WallpaperSettings({ wallpaper, onChange }: { wallpaper: string; onChang
     } catch (cause) { setError(cause instanceof DOMException && cause.name === "QuotaExceededError" ? "Not enough browser storage for this wallpaper. Try a smaller image." : cause instanceof Error ? cause.message : "Could not use this image."); }
     finally { URL.revokeObjectURL(url); setBusy(false); }
   };
-  return <div className="wallpaper-settings" aria-label="Wallpaper"><b>Wallpaper</b><div className="wallpaper-settings__actions"><label className="quiet-button wallpaper-settings__upload">{busy ? "Processing…" : "Choose image"}<input type="file" accept="image/png,image/jpeg,image/webp" disabled={busy} onChange={(event) => { void upload(event.currentTarget.files?.[0]); event.currentTarget.value = ""; }} /></label>{wallpaper && <button type="button" className="quiet-button" onClick={() => { try { localStorage.removeItem("open-dialer-wallpaper"); onChange(""); setError(""); } catch { setError("Could not remove the wallpaper from browser storage."); } }}>Use theme wallpaper</button>}</div>{error && <p className="form-error" role="alert">{error}</p>}</div>;
+  return <div className="wallpaper-settings" aria-label="Wallpaper">
+    <b>Wallpaper</b>
+    <div className="wallpaper-settings__actions">
+      <label className={wallpaper ? "wallpaper-settings__upload wallpaper-settings__thumbnail" : "quiet-button wallpaper-settings__upload"} title={wallpaper ? "Change wallpaper" : "Choose wallpaper"}>
+        {wallpaper ? <><img src={wallpaper} alt="" />{busy && <span className="wallpaper-settings__busy">Processing…</span>}</> : busy ? "Processing…" : "Choose image"}
+        <input type="file" aria-label={wallpaper ? "Change wallpaper" : "Choose wallpaper"} accept="image/png,image/jpeg,image/webp" disabled={busy} onChange={(event) => { void upload(event.currentTarget.files?.[0]); event.currentTarget.value = ""; }} />
+      </label>
+      {wallpaper && <button type="button" className="wallpaper-settings__reset" aria-label="Use theme wallpaper" title="Use theme wallpaper" disabled={busy} onClick={() => { try { localStorage.removeItem("open-dialer-wallpaper"); onChange(""); setError(""); } catch { setError("Could not remove the wallpaper from browser storage."); } }}><X size={14} aria-hidden="true" /></button>}
+    </div>
+    {error && <p className="form-error" role="alert">{error}</p>}
+  </div>;
 }
 
 function Settings({
@@ -7480,35 +7511,41 @@ function EmailSettings({ email, gmail, gmailConfigured, onRefresh, onNotice }: {
   );
 }
 
-function CallWorkspace({ lead, callId, campaign, settings, automations, transcription, captions, onEditScript, onOpenPdf }: { lead: Lead; callId?: string; campaign: string; settings: Record<string, CampaignSettings>; automations: Automation[]; transcription: boolean; captions: boolean; onEditScript: (campaign: string, tab?: CampaignTab) => void; onOpenPdf: (campaign: string) => void }) {
-  const config = settings[campaign];
-  const lines = automationSteps("lead", lead, automations, settings).flatMap(({ campaign, step }) => step.type === "say" && step.text.trim() ? [{ campaign, text: step.text }] : []);
+function CallWidgetDock({ active, count, children }: { active: boolean; count: number; children: ReactNode }) {
   const [barSpace, setBarSpace] = useState(120);
-  useEffect(() => { window.scrollTo({ top: 0, behavior: "instant" }); }, []);
+  const dock = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (active && dock.current) dock.current.scrollLeft = dock.current.scrollWidth; }, [active, count]);
   useEffect(() => {
+    if (!active) return;
     const bar = document.querySelector<HTMLElement>(".in-call-bar");
     if (!bar) return;
     const measure = () => setBarSpace(Math.max(16, Math.ceil(window.innerHeight - bar.getBoundingClientRect().top + 12)));
     const observer = new ResizeObserver(measure);
     observer.observe(bar); window.addEventListener("resize", measure); measure();
     return () => { observer.disconnect(); window.removeEventListener("resize", measure); };
-  }, []);
+  }, [active]);
+  return <div ref={dock} className={active && count ? "call-workspace" : undefined} aria-label={active && count ? "Call widgets" : undefined} style={active && count ? { "--call-workspace-bottom": `${barSpace}px`, "--call-widget-count": count, "--call-widget-width": `${count * 400 + (count - 1) * 16}px` } as CSSProperties : undefined}>{children}</div>;
+}
+
+function CallWorkspace({ lead, callId, campaign, settings, automations, transcription, captions, onEditScript, onOpenPdf, scriptOpen, transcriptOpen, widgetOrder }: { scriptOpen: boolean; transcriptOpen: boolean; widgetOrder: string[]; lead: Lead; callId?: string; campaign: string; settings: Record<string, CampaignSettings>; automations: Automation[]; transcription: boolean; captions: boolean; onEditScript: (campaign: string, tab?: CampaignTab) => void; onOpenPdf: (campaign: string) => void }) {
+  const config = settings[campaign];
+  const lines = automationSteps("lead", lead, automations, settings).flatMap(({ campaign, step }) => step.type === "say" && step.text.trim() ? [{ campaign, text: step.text }] : []);
   const reason = !transcription ? "Live transcription is off in Settings → Live transcription." : !captions ? "Live captions are off in Settings → Live transcription." : config?.transcribe === false ? "Transcription is off for this campaign." : "";
-  return <div className="call-workspace" aria-label="Call widgets" style={{ "--call-workspace-bottom": `${barSpace}px` } as CSSProperties}>
-    <section className="call-widget call-script-widget" aria-label="Script widget">
+  return <>
+    {scriptOpen && <section className="call-widget call-script-widget" style={{ order: widgetOrder.indexOf("script") }} aria-label="Script widget">
       <header className="call-widget__header"><div><h2>Script</h2><p>{campaign || "Current call"}</p></div>{campaign && <button type="button" className="quiet-button" onClick={() => onEditScript(campaign, "script")}>Edit script</button>}</header>
       <div className="call-script-widget__body">
         {lines.map((line, index) => <blockquote className="script-say" key={index}><ScriptInline text={line.text} lead={lead} variables={scriptMappings(settings[line.campaign])} /></blockquote>)}
         {config?.script ? <ScriptView text={config.script} lead={lead} variables={scriptMappings(config)} /> : <p className="call-widget__empty">No script for this campaign yet.</p>}
         {config?.pdf && <button type="button" className="quiet-button" onClick={() => onOpenPdf(campaign)}>Open {config.pdf.name}</button>}
       </div>
-    </section>
-    <LiveCaptions key={callId || "preparing"} callId={callId} disabledReason={reason} />
-  </div>;
+    </section>}
+    {transcriptOpen && <LiveCaptions key={callId || "preparing"} callId={callId} disabledReason={reason} order={widgetOrder.indexOf("transcript")} />}
+  </>;
 }
 
 // Live captions while a transcribed call runs: both sides, newest at the bottom, and a way to stop it.
-function LiveCaptions({ callId, disabledReason }: { callId?: string; disabledReason: string }) {
+function LiveCaptions({ callId, disabledReason, order }: { callId?: string; disabledReason: string; order: number }) {
   const [data, setData] = useState<{ on: boolean; stopped: boolean; lines: { who: string; text: string }[]; partial: Record<string, string> } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [offline, setOffline] = useState(false);
@@ -7531,7 +7568,7 @@ function LiveCaptions({ callId, disabledReason }: { callId?: string; disabledRea
   useEffect(() => { const lines = linesRef.current; if (lines && following) lines.scrollTop = lines.scrollHeight; }, [data?.lines.length, data?.partial.you, data?.partial.lead, following]);
   const partial = Object.entries(data?.partial || {}).filter(([, text]) => text);
   return (
-    <aside className="call-widget live-captions" aria-label="Live transcript widget">
+    <aside className="call-widget live-captions" style={{ order }} aria-label="Live transcript widget">
       <header className="call-widget__header">
         <div><h2>Live transcript</h2><p>{disabledReason ? "Not active" : offline ? "Connection interrupted · retrying" : data?.stopped ? "Transcription stopped" : "Following the conversation"}</p></div>
       </header>
