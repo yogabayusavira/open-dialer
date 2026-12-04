@@ -1647,7 +1647,7 @@ function App() {
             const at = themes.findIndex((theme) => theme.value === (appearance === "hacker" ? "matrix" : appearance));
             const { icon: Icon, label } = themes[at];
             const next = themes[(at + 1) % themes.length];
-            return <div className="sidebar-appearance"><button type="button" className="sidebar-theme" title={`Theme: ${label}. Switch to ${next.label}`} aria-label={`Theme: ${label}. Switch to ${next.label}`} onClick={() => setAppearance(next.value)}><Icon size={16} aria-hidden="true" /></button><span className="sidebar-appearance__label" title={`${label} ${glass ? "Liquid Glass" : "Theme"}`}>{label} {glass ? "Liquid Glass" : "Theme"}</span><button type="button" className="sidebar-glass" aria-label="Liquid Glass" aria-pressed={glass} title={glass ? "Turn Liquid Glass off" : "Turn Liquid Glass on"} onClick={() => setGlass(!glass)}>{glass ? <MirrorRectangular size={16} aria-hidden="true" /> : <Opacity size={16} aria-hidden="true" />}</button></div>;
+            return <div className="sidebar-appearance"><button type="button" className="sidebar-theme" title={`Theme: ${label}. Switch to ${next.label}`} aria-label={`Theme: ${label}. Switch to ${next.label}`} onClick={() => setAppearance(next.value)}><Icon size={16} aria-hidden="true" /></button><span className="sidebar-appearance__label" title={`${label} ${glass ? "Liquid Glass" : "Theme"}`}>{label} {glass ? "Liquid Glass" : "Theme"}</span><button type="button" className="sidebar-glass" aria-label="Liquid Glass" aria-pressed={glass} title={`${glass ? "Turn Liquid Glass off" : "Turn Liquid Glass on"}\nMay take up more resources`} onClick={() => setGlass(!glass)}>{glass ? <MirrorRectangular size={16} aria-hidden="true" /> : <Opacity size={16} aria-hidden="true" />}</button></div>;
           })()}
           <button className={`account-summary${screen === "settings" ? " is-active" : ""}`} type="button" title="Settings" aria-label={`${state.me.name}, ${state.workspace.name}: open Settings`} onClick={() => { setSettingsPage(null); setScreen("settings"); }}>
             {/* Notion-style face, the same DiceBear "notionists" avatar Guramo uses; seeded with the random user id, nothing personal. */}
@@ -6824,7 +6824,7 @@ function WallpaperSettings({ wallpaper, onChange }: { wallpaper: string; onChang
     } catch (cause) { setError(cause instanceof DOMException && cause.name === "QuotaExceededError" ? "Not enough browser storage for this wallpaper. Try a smaller image." : cause instanceof Error ? cause.message : "Could not use this image."); }
     finally { URL.revokeObjectURL(url); setBusy(false); }
   };
-  return <div className="wallpaper-settings"><div><b>Wallpaper</b><p>Choose an image for this device. It is converted to WebP and stays in this browser.</p></div><div className="wallpaper-settings__actions"><label className="quiet-button wallpaper-settings__upload">{busy ? "Processing…" : "Choose image"}<input type="file" accept="image/png,image/jpeg,image/webp" disabled={busy} onChange={(event) => { void upload(event.currentTarget.files?.[0]); event.currentTarget.value = ""; }} /></label>{wallpaper && <button type="button" className="quiet-button" onClick={() => { try { localStorage.removeItem("open-dialer-wallpaper"); onChange(""); setError(""); } catch { setError("Could not remove the wallpaper from browser storage."); } }}>Use theme wallpaper</button>}</div>{error && <p className="form-error" role="alert">{error}</p>}</div>;
+  return <div className="wallpaper-settings" aria-label="Wallpaper"><b>Wallpaper</b><div className="wallpaper-settings__actions"><label className="quiet-button wallpaper-settings__upload">{busy ? "Processing…" : "Choose image"}<input type="file" accept="image/png,image/jpeg,image/webp" disabled={busy} onChange={(event) => { void upload(event.currentTarget.files?.[0]); event.currentTarget.value = ""; }} /></label>{wallpaper && <button type="button" className="quiet-button" onClick={() => { try { localStorage.removeItem("open-dialer-wallpaper"); onChange(""); setError(""); } catch { setError("Could not remove the wallpaper from browser storage."); } }}>Use theme wallpaper</button>}</div>{error && <p className="form-error" role="alert">{error}</p>}</div>;
 }
 
 function Settings({
@@ -7024,8 +7024,14 @@ function Settings({
         {page === "audio" ? <AudioSettings /> : page === "setup" ? <SetupChecklist state={fullState} onTour={onTour} local={localSetup} onLocal={onLocalSetup} onRunSetup={owner ? onRunSetup : undefined} /> : page === "incoming" ? <IncomingSettings state={fullState} onRefresh={onRefresh} onNotice={onNotice} incomingActive={incomingActive} onOpenCalls={onOpenCalls} localSetup={localSetup} /> : page === "roadmap" ? <Roadmap /> : page === "appearance" ? (
           <section className="settings-panel appearance-page">
             <span className="panel-kicker">Account</span>
-            <h2>Appearance</h2>
-            <p>How Open Dialer looks on this device. The theme button at the bottom of the sidebar switches too.</p>
+            <div className="appearance-heading">
+              <h2>Appearance</h2>
+              <div className="appearance-controls">
+                <div className="appearance-glass" title="Liquid Glass may take up more resources"><b>Liquid Glass</b><FeatureSwitch label="Liquid Glass" checked={glass} onChange={onGlass} /></div>
+                <WallpaperSettings wallpaper={wallpaper} onChange={onWallpaper} />
+              </div>
+            </div>
+            <p>Choose a theme and wallpaper for this device. Uploaded images are converted to WebP and stay in this browser.</p>
             <div className="appearance-grid" role="radiogroup" aria-label="Theme">
               {settingsThemes.map(({ value, label, icon: Icon, shot, note }) => (
                 <button key={value} type="button" role="radio" aria-checked={appearance === value} className={`appearance-card${appearance === value ? " is-active" : ""}`} onClick={() => onTheme(value)}>
@@ -7037,8 +7043,6 @@ function Settings({
                 </button>
               ))}
             </div>
-            <div className="incoming-preference appearance-glass"><div><b>Liquid Glass</b><p>Adds translucent cards to any theme on this device. Turn it off if scrolling feels slow.</p></div><FeatureSwitch label="Liquid Glass" checked={glass} onChange={onGlass} /></div>
-            <WallpaperSettings wallpaper={wallpaper} onChange={onWallpaper} />
           </section>
         ) : page === "logs" ? (
           <section className="settings-panel settings-panel--wide">
