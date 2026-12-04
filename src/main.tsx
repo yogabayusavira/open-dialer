@@ -2939,6 +2939,7 @@ function CallsChart({ calls, range: chartDays = 14, onOpenCalls }: { calls: Call
       <div className={`calls-chart__plot${total ? "" : " is-empty"}`} ref={plot}>
         {!total && <p className="calls-chart__empty">No calls logged in the last {chartDays} days. Your calling trend will appear here.</p>}
         {Boolean(total) && <svg viewBox={`0 -14 ${width} ${height + 34}`} role="img" aria-hidden="true">
+          <defs><linearGradient id="calls-glass-highlight" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stopColor="white" stopOpacity=".35" /><stop offset=".5" stopColor="white" stopOpacity=".04" /><stop offset="1" stopColor="white" stopOpacity=".12" /></linearGradient></defs>
           {[0.5, 1].map((share) => (
             <g key={share} className="calls-chart__grid">
               <line x1="0" x2={width} y1={y(top * share)} y2={y(top * share)} />
@@ -2956,6 +2957,7 @@ function CallsChart({ calls, range: chartDays = 14, onOpenCalls }: { calls: Call
               <g key={day.key} className={`calls-chart__day${isToday ? " is-today" : ""}${hover === index ? " is-hover" : ""}`} style={{ "--level": `${Math.round(30 + (day.calls / peak) * 70)}%` } as CSSProperties}>
                 {day.conversations > 0 && <path className="is-conversation" d={other > 0 ? `M${x},${height}V${conversationTop}H${x + bar}V${height}Z` : roundTop(x, conversationTop, height)} />}
                 {other > 0 && <path className="is-other" d={roundTop(x, totalTop, conversationTop - (day.conversations > 0 ? 2 : 0))} />}
+                {day.calls > 0 && <path className="calls-chart__glass-highlight" d={roundTop(x, totalTop, height)} />}
                 {(isToday || hover === index) && day.calls > 0 && <text className="calls-chart__value" x={x + bar / 2} y={totalTop - 6}>{day.calls}</text>}
                 {(chartDays - 1 - index) % tickEvery === 0 && <text className="calls-chart__tick" x={x + bar / 2} y={height + 18}>{isToday ? "Today" : label(day.date)}</text>}
                 {/* Hit target: the whole column, taller and wider than the bar. */}
@@ -5462,18 +5464,20 @@ function AutomationEditor({ automation, leads: allLeads, settings: allSettings, 
   const addTitle = addFrom ? (() => { const from = nodes.find((node) => node.id === addFrom.id); const name = from?.step ? stepInfo[from.step.type].title : triggerInfo[draft.trigger].title; return addFrom.port === "out" ? `After ${name}` : `If ${addFrom.port === "yes" ? "Yes" : "No"}`; })() : "Add a node";
   return (
     <section className={`flow-page${panel !== null ? " has-panel" : ""}`}>
-      <div className="flow-editor-head">
-        <button type="button" className="quiet-button" onClick={back}><ChevronRight size={16} className="flip" aria-hidden="true" /> All automations</button>
-        <input className="flow-editor-head__name" value={draft.name} onChange={(event) => change({ ...draft, name: event.target.value })} aria-label="Automation name" />
-        <label className="automation-switch">
-          <input type="checkbox" role="switch" checked={draft.on} onChange={() => change({ ...draft, on: !draft.on })} />
-          <span>{draft.on ? "Active" : "Off"}</span>
-        </label>
-        <AutomationExport item={draft} />
-        <button type="button" className="text-link" onClick={() => { if (window.confirm(`Delete ${draft.name}?`)) { dirty.current = false; onDelete(); } }}><Trash2 size={16} aria-hidden="true" /> Delete</button>
+      <div className="flow-editor-summary">
+        <div className="flow-editor-head">
+          <button type="button" className="quiet-button" onClick={back}><ChevronRight size={16} className="flip" aria-hidden="true" /> All automations</button>
+          <input className="flow-editor-head__name" value={draft.name} onChange={(event) => change({ ...draft, name: event.target.value })} aria-label="Automation name" title="Click to edit" />
+          <label className="automation-switch">
+            <input type="checkbox" role="switch" checked={draft.on} onChange={() => change({ ...draft, on: !draft.on })} />
+            <span>{draft.on ? "Active" : "Off"}</span>
+          </label>
+          <AutomationExport item={draft} />
+          <button type="button" className="text-link" onClick={() => { if (window.confirm(`Delete ${draft.name}?`)) { dirty.current = false; onDelete(); } }}><Trash2 size={16} aria-hidden="true" /> Delete</button>
+        </div>
+        {error && <p className="form-error" role="alert">{error}</p>}
+        <p className="flow-editor-status">{draft.on ? "Active · " : "Off · "}{selectedTriggers.map((trigger) => triggerInfo[trigger].title).join(" or ")}. {triggerSummary(draft)}. {flowSteps(draft).length ? `${flowSteps(draft).length} step${flowSteps(draft).length === 1 ? "" : "s"} added.` : "Add a step, then turn it on when you're ready."} Changes save automatically.</p>
       </div>
-      {error && <p className="form-error" role="alert">{error}</p>}
-      <p className="flow-editor-status">{draft.on ? "Active · " : "Off · "}{selectedTriggers.map((trigger) => triggerInfo[trigger].title).join(" or ")}. {triggerSummary(draft)}. {flowSteps(draft).length ? `${flowSteps(draft).length} step${flowSteps(draft).length === 1 ? "" : "s"} added.` : "Add a step, then turn it on when you're ready."} Changes save automatically.</p>
       <FlowContext.Provider value={{ draft, vault, selected: panel, onAdd: (id, port) => { setAddFrom({ id, port }); setPanel("add"); } }}>
         <div className="flow-board">
           <ReactFlow

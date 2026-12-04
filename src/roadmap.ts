@@ -26,6 +26,7 @@ export const roadmap: { stage: string; note: string; items: RoadmapItem[] }[] = 
     stage: "Planned",
     note: "Agreed, not started.",
     items: [
+      { title: "Custom accent colors", detail: "Choose an accent with a live preview and reset to the theme default. Generate readable shades for light and dark themes while keeping status colors distinct." },
       { title: "Several phone numbers per lead", detail: "A switchboard and a direct line on one lead; duplicates matched by more than the phone number." },
       { title: "Calling hours you set", detail: "Today a lead's hours are fixed at 8 AM to 9 PM their time." },
       { title: "Your own outcomes and stages", detail: "The outcome and pipeline stage lists are fixed today." },
