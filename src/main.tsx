@@ -3,6 +3,7 @@ import { Background, Controls, Handle, Position, ReactFlow, useEdgesState, useNo
 import "@xyflow/react/dist/style.css";
 import { createRoot } from "react-dom/client";
 import { createPortal } from "react-dom";
+import { preparePhoneAudio } from "./phone-audio";
 import {
   Inbox,
   Send,
@@ -18,6 +19,7 @@ import {
   CircleAlert,
   CircleCheck,
   CheckCheck,
+  Delete,
   Info,
   ClipboardList,
   ExternalLink,
@@ -364,18 +366,14 @@ async function getPhone(accountSid: string, workspace: string, forceRefresh = fa
     phoneAccount = accountSid;
     phoneWorkspace = workspace;
   }
-  let mic: string | null = null;
-  try { mic = localStorage.getItem("open-dialer-mic"); } catch { /* private mode */ }
-  if (mic) {
-    try {
-      if (!phoneDevice.audio) throw new Error("Audio controls unavailable");
-      if (mic === "default") await phoneDevice.audio.unsetInputDevice();
-      else await phoneDevice.audio.setInputDevice(mic);
-    } catch {
-      throw new Error("Could not use your selected microphone. Reconnect it or choose another in Settings → Audio.");
-    }
-  }
   return phoneDevice;
+}
+function savedMicrophone() {
+  try { return localStorage.getItem("open-dialer-mic"); } catch { return null; }
+}
+function microphoneError(error: unknown) {
+  if (error instanceof Error && (error.name === "NotAllowedError" || error.name === "SecurityError" || /permission|denied|notallowed|31401|31402/i.test(error.message))) return "Microphone access is blocked. Allow the microphone for this site (the icon in the address bar) and try again.";
+  return error instanceof Error ? error.message : "Could not use the microphone.";
 }
 
 const callOutcomes = ["Interested", "Meeting booked", "Callback", "Maybe later", "No answer", "Busy", "Voicemail", "Not interested", "Wrong number", "Do not call"];
@@ -631,15 +629,15 @@ function InCallBar({ active, onMute, onHangUp, onBook, onMessage, voicemail, onD
           {[[8, 12], [15, 14], [10, 13]].map(([base, range], index) => <i key={index} style={{ height: base + Math.min(1, micLevel / 0.25) * range }} />)}
         </div>
         <div>
-          <b>{leadLabel(active.lead)}</b>
+          <b title={leadLabel(active.lead)}>{leadLabel(active.lead)}</b>
           <small>{formatPhone(active.lead.phone, active.lead.extension)} · {status}</small>
         </div>
       </div>
       <div className="in-call-bar__actions">
         <button type="button" className="quiet-button" onClick={onToggleScript} aria-pressed={scriptOpen} aria-label="Script" title="Script"><ScrollText size={16} /><span className="in-call-bar__label">Script</span></button>
         <button type="button" className="quiet-button" onClick={onToggleTranscript} aria-pressed={transcriptOpen} aria-label="Transcript" title="Transcript"><Captions size={16} /><span className="in-call-bar__label">Transcript</span></button>
-        <button type="button" className="quiet-button" onClick={() => onMessage("sms")} aria-label="Text" title="Text"><MessageSquare size={16} /><span className="in-call-bar__label">Text</span></button>
-        <button type="button" className="quiet-button" onClick={() => onMessage("email")} aria-label="Email" title="Email"><Mail size={16} /><span className="in-call-bar__label">Email</span></button>
+        <button type="button" className="quiet-button icon-button" onClick={() => onMessage("sms")} aria-label="Text" title="Text"><MessageSquare size={16} /></button>
+        <button type="button" className="quiet-button icon-button" onClick={() => onMessage("email")} aria-label="Email" title="Email"><Mail size={16} /></button>
         <button type="button" className="quiet-button" onClick={onBook} aria-label="Book" title="Book"><CalendarPlus size={16} /><span className="in-call-bar__label">Book</span></button>
         <button type="button" className="quiet-button" onClick={onMute} disabled={active.status !== "in-call"} aria-pressed={active.muted} aria-label={active.muted ? "Unmute" : "Mute"} title={active.muted ? "Unmute" : "Mute"}>
           {active.muted ? <MicOff size={16} /> : <Mic size={16} />} <span className="in-call-bar__label">{active.muted ? "Unmute" : "Mute"}</span>
@@ -1088,6 +1086,7 @@ function App() {
   const [leadsView, setLeadsView] = useState<"all" | "to-call" | "try-again" | "follow-up" | "closed">("all");
   const [callsView, setCallsView] = useState<"conversations" | "attempts" | "callbacks" | "incoming" | "missed">("conversations");
   const [showLeadForm, setShowLeadForm] = useState(false);
+  const [quickCallOpen, setQuickCallOpen] = useState(false);
   // "campaign" when opened from the Campaigns page, where the import must name a campaign.
   const [importOpen, setImportOpen] = useState<false | "leads" | "campaign">(false);
   const [dncOpen, setDncOpen] = useState(false);
@@ -1095,7 +1094,7 @@ function App() {
   const [callingRegion, setCallingRegion] = useState<CallingRegion | null>(null);
   useEffect(() => { try { localStorage.setItem("open-dialer-campaign", campaign); } catch { /* private mode: keep it for this visit only */ } }, [campaign]);
   const [outcomeLead, setOutcomeLead] = useState<Lead | null>(null);
-  const lastStartedCall = useRef<{ leadId: string; callId: string; startedAt: number; campaign: string } | null>(null);
+  const lastStartedCall = useRef<{ leadId: string; callId: string; startedAt: number; campaign: string; oneOff?: boolean } | null>(null);
   const [editLead, setEditLead] = useState<Lead | null>(null);
   // Settings opens on this page when set (the Dashboard's Setup button opens Setup); the key remounts it there.
   const [settingsPage, setSettingsPage] = useState<{ page: SettingsPage; key: number } | null>(null);
@@ -1217,6 +1216,7 @@ function App() {
   const [listening, setListening] = useState<"off" | "connecting" | "ready" | "error">("off");
   const incomingRef = useRef<IncomingCall | null>(null);
   const activeCallRef = useRef<ActiveCall | null>(null);
+  const callGeneration = useRef(0);
   const stopIncoming = useRef<(() => void) | null>(null);
   const incomingGeneration = useRef(0);
   const autoListenKey = useRef("");
@@ -1320,17 +1320,27 @@ function App() {
     console.error(`[Open Dialer] ${message}`);
     setNotice(message);
   };
-  const startAppCall = async (lead: Lead) => {
+  const answerIncoming = async (call: Call) => {
+    try {
+      await preparePhoneAudio(() => getPhone(state?.connection?.accountSid || "", state?.workspace.id || ""), savedMicrophone());
+      if (incomingRef.current?.call === call) call.accept();
+    } catch (error) { showError(microphoneError(error)); }
+  };
+  const startAppCall = async (lead: Lead, oneOff = false) => {
     if (activeCall || incomingRef.current) return;
+    const generation = ++callGeneration.current;
     lastStartedCall.current = null;
     setAutoNext(null);
     hungUpByMe.current = false;
     setActiveCall({ lead, call: null, status: "connecting", muted: false, startedAt: null });
     try {
-      const start = await api<{ callId: string; leadId: string; token: string; userId: string; scriptContext: string }>("/api/calls/browser-start", { method: "POST", body: JSON.stringify({ leadId: lead.id, campaign: singleCampaign }) });
-      const phone = await getPhone(state?.connection?.accountSid || "", state?.workspace.id || "");
+      const phone = await preparePhoneAudio(() => getPhone(state?.connection?.accountSid || "", state?.workspace.id || ""), savedMicrophone());
+      if (generation !== callGeneration.current) return;
+      const start = await api<{ callId: string; leadId: string; token: string; userId: string; scriptContext: string }>("/api/calls/browser-start", { method: "POST", body: JSON.stringify({ leadId: lead.id, campaign: oneOff ? "" : singleCampaign }) });
+      if (generation !== callGeneration.current) return;
       const call = await phone.connect({ params: { leadId: start.leadId, callId: start.callId, token: start.token, userId: start.userId, scriptContext: start.scriptContext || "" } });
-      lastStartedCall.current = { leadId: lead.id, callId: start.callId, startedAt: Date.now(), campaign: singleCampaign };
+      if (generation !== callGeneration.current) { call.disconnect(); return; }
+      lastStartedCall.current = { leadId: lead.id, callId: start.callId, startedAt: Date.now(), campaign: oneOff ? "" : singleCampaign, oneOff };
       setActiveCall((current) => current && { ...current, call, callId: start.callId });
       const end = (message?: string, isError = false) => {
         setActiveCall(null);
@@ -1349,7 +1359,7 @@ function App() {
           const auto = outcomeActions(lead, state?.automations, state?.campaignSettings || {}, "Voicemail");
           void api("/api/calls/record", { method: "POST", body: JSON.stringify({ leadId: lead.id, callId: start.callId, outcome: "Voicemail", note: `Voicemail dropped: ${recording}`, followUpAt: auto.followUpAt || voicemailFollowUp() }) })
             .then(() => refresh())
-            .then((fresh) => advanceFrom(fresh, lead, `Voicemail dropped for ${leadLabel(lead)}. Follow-up set for 2 business days out.`))
+            .then((fresh) => { const message = `Voicemail dropped for ${leadLabel(lead)}. Follow-up set for 2 business days out.`; if (oneOff) setNotice(message); else advanceFrom(fresh, lead, message); })
             .catch((error) => showError(error instanceof Error ? error.message : "Couldn't log the voicemail."));
           return;
         }
@@ -1362,7 +1372,8 @@ function App() {
         if (hungUpByMe.current) return void refresh().then(() => setNotice("Stopped. Press Call when you're ready."));
         void refresh().then((fresh) => {
           const misses = (fresh && callStats(fresh.calls).get(lead.id)?.misses) || 1;
-          advanceFrom(fresh, lead, `No answer from ${leadLabel(lead)} (${misses} ${misses === 1 ? "miss" : "misses"} in a row${misses >= restAfterMisses ? `, resting it for ${restDays} days` : ""}).`);
+          const message = `No answer from ${leadLabel(lead)} (${misses} ${misses === 1 ? "miss" : "misses"} in a row${misses >= restAfterMisses ? `, resting it for ${restDays} days` : ""}).`;
+          if (oneOff) setNotice(message); else advanceFrom(fresh, lead, message);
         });
       });
       call.on("cancel", () => end());
@@ -1370,11 +1381,9 @@ function App() {
         end(error.code === 31005 ? `The call to ${leadLabel(lead)} was ended by Twilio. The reason is on the call card ("Last attempt").` : `Call failed: ${error.message || "unknown error"}${error.code ? ` (Twilio ${error.code})` : ""}`, true));
       void refresh();
     } catch (error) {
+      if (generation !== callGeneration.current) return;
       setActiveCall(null);
-      const message = error instanceof Error ? error.message : String(error);
-      showError(/permission|denied|notallowed|31401|31402/i.test(message)
-        ? "Microphone access is blocked. Allow the microphone for this site (the icon in the address bar) and press Call again."
-        : message || "Could not start the call.");
+      showError(microphoneError(error));
     }
   };
   useEffect(() => {
@@ -1388,16 +1397,16 @@ function App() {
     const timer = window.setTimeout(() => setAutoNext((current) => current && { ...current, seconds: current.seconds - 1 }), 1000);
     return () => window.clearTimeout(timer);
   }, [autoNext, activeCall, incoming]);
-  const prepareCall = async (lead: Lead) => {
+  const prepareCall = async (lead: Lead, oneOff = false) => {
     if (incomingRef.current) return showError("Finish the incoming call before starting another call.");
-    if (usesAppPhone(state?.connection)) return startAppCall(lead);
+    if (usesAppPhone(state?.connection)) return startAppCall(lead, oneOff);
     lastStartedCall.current = null;
     try {
       const started = await api<{ callId: string }>("/api/calls/start", {
         method: "POST",
-        body: JSON.stringify({ leadId: lead.id, campaign: singleCampaign }),
+        body: JSON.stringify({ leadId: lead.id, campaign: oneOff ? "" : singleCampaign }),
       });
-      lastStartedCall.current = { leadId: lead.id, callId: started.callId, startedAt: Date.now(), campaign: singleCampaign };
+      lastStartedCall.current = { leadId: lead.id, callId: started.callId, startedAt: Date.now(), campaign: oneOff ? "" : singleCampaign, oneOff };
       await refresh();
       setNotice(`Ringing ${state?.connection?.bridgeNumber?.startsWith("sip:") ? "Zoiper" : "your phone"} now. Answer it to connect with ${leadLabel(lead)}.`);
     } catch (error) {
@@ -1729,6 +1738,7 @@ function App() {
               setActiveCall({ ...activeCall, muted: !activeCall.muted });
             }}
             onHangUp={() => {
+              callGeneration.current += 1;
               hungUpByMe.current = activeCall.status !== "in-call";
               if (activeCall.call) activeCall.call.disconnect();
               else setActiveCall(null);
@@ -1780,10 +1790,10 @@ function App() {
         {incoming && <div className="incoming-call" role="region" aria-label={incoming.answered ? "Incoming call in progress" : "Incoming call"} aria-live="polite">
           <span className="incoming-call__icon"><PhoneCall size={20} aria-hidden="true" /></span>
           <div><b>{incoming.answered ? "Incoming call connected" : "Incoming call"}</b><span>{incoming.from}</span></div>
-          <div className="incoming-call__actions">{incoming.answered ? <><button type="button" className="quiet-button" aria-pressed={incoming.muted} onClick={() => { incoming.call.mute(!incoming.muted); setIncoming({ ...incoming, muted: !incoming.muted }); }}>{incoming.muted ? "Unmute" : "Mute"}</button><button type="button" className="quiet-button" onClick={() => incoming.call.disconnect()}>Hang up</button></> : <><button type="button" className="quiet-button" onClick={() => incoming.call.reject()}>Decline</button><button type="button" className="primary-button" onClick={() => incoming.call.accept()}>Answer</button></>}</div>
+          <div className="incoming-call__actions">{incoming.answered ? <><button type="button" className="quiet-button" aria-pressed={incoming.muted} onClick={() => { incoming.call.mute(!incoming.muted); setIncoming({ ...incoming, muted: !incoming.muted }); }}>{incoming.muted ? "Unmute" : "Mute"}</button><button type="button" className="quiet-button" onClick={() => incoming.call.disconnect()}>Hang up</button></> : <><button type="button" className="quiet-button" onClick={() => incoming.call.reject()}>Decline</button><button type="button" className="primary-button" onClick={() => void answerIncoming(incoming.call)}>Answer</button></>}</div>
         </div>}
         <div className="page-enter" key={`content-${screen}`}>
-        {screen === "queue" && !activeCall && allPicked && <section className="dash-empty"><h1>Choose a campaign</h1><p>Select a campaign before starting the dialer.</p><button type="button" className="primary-button" onClick={() => { setPendingCampaignScreen("queue"); setScreen("campaigns"); }}>View campaigns</button></section>}
+        {screen === "queue" && !activeCall && allPicked && <section className="dash-empty"><h1>Choose a campaign</h1><p>Select a campaign before starting the dialer, or call a number directly.</p><button type="button" className="primary-button" onClick={() => setQuickCallOpen(true)}><Phone size={16} /> Call a number</button> <button type="button" className="quiet-button" onClick={() => { setPendingCampaignScreen("queue"); setScreen("campaigns"); }}>View campaigns</button></section>}
         {screen === "queue" && !allPicked && scopedSelected && (
           <Queue
             state={dialerScoped}
@@ -1810,6 +1820,7 @@ function App() {
             onRefresh={refresh}
             onNotice={setNotice}
             onAddLead={() => setShowLeadForm(true)}
+            onQuickCall={() => setQuickCallOpen(true)}
             onGuide={openSetup}
             setup={(() => { const required = setupSteps(state, localSetup).filter((step) => !step.optional); return { done: required.filter((step) => step.done).length, total: required.length }; })()}
             onAddTask={(lead) => setTaskDialog({ leadId: lead.id })}
@@ -1828,7 +1839,8 @@ function App() {
             <h1>No leads yet</h1>
             <p>Import a CSV of the people you want to call, or add one lead by hand. They show up here, ready to dial.</p>
             <div>
-              <button type="button" className="primary-button" onClick={() => setImportOpen("leads")}><FileUp size={16} aria-hidden="true" /> Import a CSV</button>
+              <button type="button" className="primary-button" onClick={() => setQuickCallOpen(true)}><Phone size={16} aria-hidden="true" /> Call a number</button>
+              <button type="button" className="quiet-button" onClick={() => setImportOpen("leads")}><FileUp size={16} aria-hidden="true" /> Import a CSV</button>
               <button type="button" className="quiet-button" onClick={() => setShowLeadForm(true)}><Plus size={16} aria-hidden="true" /> Add a lead</button>
             </div>
           </section>
@@ -1848,10 +1860,7 @@ function App() {
             onStopListening={() => { stopIncoming.current?.(); setListening("off"); }}
             onOpenLead={(id) => { setSelectedId(id); setScreen("queue"); }}
             onStartDialing={() => setScreen("leads")}
-            onOpenDialer={() => {
-              setSelectedId(state.leads.find((lead) => !lead.dnc)?.id || null);
-              if (allPicked) { setPendingCampaignScreen("queue"); setScreen("campaigns"); } else setScreen("queue");
-            }}
+            onOpenDialer={() => setQuickCallOpen(true)}
             onUpgrade={() => setScreen("settings")}
           />
         )}
@@ -1995,10 +2004,19 @@ function App() {
       )}
       {importOpen && <ImportLeads campaigns={[...new Set([...campaigns, ...Object.keys(state.campaignSettings || {})])]} settings={state.campaignSettings || {}} fields={state.settings?.fields} defaultCampaign={importOpen === "campaign" ? singleCampaign : activeCampaign} requireCampaign={importOpen === "campaign"} onClose={() => setImportOpen(false)} onSaved={async (message, name) => { setImportOpen(false); await refresh(); notifyWith(message, "Start calling", () => { setCampaign(name); setScreen("queue"); }); }} />}
       {dncOpen && <DncList onClose={() => setDncOpen(false)} onSaved={async (message) => { setDncOpen(false); await refresh(); setNotice(message); }} />}
+      {quickCallOpen && <QuickCall onClose={() => setQuickCallOpen(false)} onCall={async (number) => {
+        if (activeCall || incomingRef.current) throw new Error("Finish your current call first.");
+        const lead = await api<Lead>("/api/calls/quick-lead", { method: "POST", body: JSON.stringify({ phone: number }) });
+        await refresh();
+        setQuickCallOpen(false);
+        await prepareCall(lead, true);
+      }} />}
       {outcomeLead && <CallOutcome lead={outcomeLead} callId={lastStartedCall.current?.leadId === outcomeLead.id && Date.now() - lastStartedCall.current.startedAt < 6 * 60 * 60 * 1000 ? lastStartedCall.current.callId : undefined} automations={state.automations} settings={state.campaignSettings || {}} bookingUrl={state.settings?.bookingUrl || ""} onBook={() => void startBooking(outcomeLead)} onClose={() => setOutcomeLead(null)} onSaved={async (outcome) => {
+        const oneOff = lastStartedCall.current?.leadId === outcomeLead.id && lastStartedCall.current.oneOff;
         lastStartedCall.current = null;
         setOutcomeLead(null);
-        advanceFrom(await refresh(), outcomeLead, `${outcome} saved for ${leadLabel(outcomeLead)}.`);
+        const fresh = await refresh();
+        if (oneOff) setNotice(`${outcome} saved for ${leadLabel(outcomeLead)}.`); else advanceFrom(fresh, outcomeLead, `${outcome} saved for ${leadLabel(outcomeLead)}.`);
       }} />}
       <CallWidgetDock active={Boolean(activeCall)} count={(activeCall ? Number(scriptOpen) + Number(transcriptOpen) : 0) + messageDrafts.length}>
         {activeCall && (scriptOpen || transcriptOpen) && <CallWorkspace scriptOpen={scriptOpen} transcriptOpen={transcriptOpen} widgetOrder={widgetOrder} lead={state.leads.find((lead) => lead.id === activeCall.lead.id) || activeCall.lead} callId={activeCall.callId} campaign={lastStartedCall.current?.leadId === activeCall.lead.id ? lastStartedCall.current.campaign : singleCampaign} settings={state.campaignSettings || {}} automations={state.automations || []} transcription={featuresOf(state).transcription} captions={featuresOf(state).captions} onEditScript={editCampaign} onOpenPdf={setPdfFor} />}
@@ -2304,8 +2322,8 @@ function CallHistory({
       <header className="topbar calls-page__topbar">
         <h1>Calls</h1>
         <div className="top-actions calls-page__actions">
-          <button className="primary-button" onClick={onOpenDialer}>
-            <Phone size={15} /> Phone dialer
+          <button className="quiet-button" onClick={onOpenDialer}>
+            <Phone size={15} /> Call a number
           </button>
           <button className="primary-button" onClick={exportCalls} disabled={!entries.length}>
             <FileDown size={15} /> Export
@@ -3043,7 +3061,7 @@ function CallStrip({ calls, onOpen }: { calls: CallRecord[]; onOpen: () => void 
 type StatTarget = "calls-today" | "conversations" | "followups" | "to-call";
 
 // setup is counted on the whole workspace (not the picked campaign), so it doesn't come and go with the campaign.
-function DashboardBanner({ state, selected, setup, onStart, onAddLead, onGuide, onGo, campaign, region, onRegionChange, calling }: { state: State; selected: Lead; setup: { done: number; total: number }; onStart: () => void; onAddLead: () => void; onGuide: () => void; onGo: (target: StatTarget) => void; campaign: string; region: CallingRegion | null; onRegionChange: (region: CallingRegion | null) => void; calling: boolean }) {
+function DashboardBanner({ state, selected, setup, onStart, onAddLead, onQuickCall, onGuide, onGo, campaign, region, onRegionChange, calling }: { state: State; selected: Lead; setup: { done: number; total: number }; onStart: () => void; onAddLead: () => void; onQuickCall: () => void; onGuide: () => void; onGo: (target: StatTarget) => void; campaign: string; region: CallingRegion | null; onRegionChange: (region: CallingRegion | null) => void; calling: boolean }) {
   const setupDone = setup.done;
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
@@ -3071,10 +3089,11 @@ function DashboardBanner({ state, selected, setup, onStart, onAddLead, onGuide, 
   return (
     <section className="dash-banner" aria-label="Today">
       <div className="dash-banner__head">
-        <div className="dash-banner__title"><h1>Dialer</h1><h2 className="dash-date">{new Intl.DateTimeFormat(undefined, { weekday: "long", day: "numeric", month: "long" }).format(now)}<span> · {new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(now)} your time</span></h2></div>
+        <div className="dash-banner__title"><h1>Dialer</h1><h2 className="dash-date">{new Intl.DateTimeFormat(undefined, { weekday: "long", day: "numeric", month: "long" }).format(now)}<span> · {new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(now)} your time</span></h2><div className="dash-caller">{state.connection?.selectedNumber ? <>Calling from <b>{formatPhone(state.connection.selectedNumber)}</b></> : "No calling number selected"}</div></div>
         <div className="dash-banner__actions">
           {setupDone < setup.total && <button className="quiet-button" onClick={onGuide}><BadgeCheck size={16} /> Setup {setupDone}/{setup.total}</button>}
           <button className="quiet-button" onClick={onAddLead}><Plus size={16} /> Add lead</button>
+          <button className="primary-button" onClick={onQuickCall}><Phone size={16} /> Call a number</button>
           <button className="primary-button" data-tour="start-calling" onClick={onStart} disabled={region ? !available.some((lead) => matchesCallingRegion(lead, region)) : !toCall}>Start calling <ChevronRight size={16} /></button>
         </div>
       </div>
@@ -3125,6 +3144,7 @@ function Queue({
   onStatus,
   onSettings,
   onAddLead,
+  onQuickCall,
   onGuide,
   setup,
   onAddTask,
@@ -3141,6 +3161,7 @@ function Queue({
   onEditScript: (campaign: string) => void;
   calling: boolean;
   onAddLead: () => void;
+  onQuickCall: () => void;
   onGuide: () => void;
   setup: { done: number; total: number };
   onAddTask: (lead: Lead) => void;
@@ -3253,6 +3274,7 @@ function Queue({
         onRegionChange={(next) => { if (next) setView("all"); onRegionChange(next); }}
         calling={calling}
         onAddLead={onAddLead}
+        onQuickCall={onQuickCall}
         onGuide={onGuide}
         onGo={onGo}
         onStart={() => {
@@ -5073,7 +5095,7 @@ function Pipeline({
 
 // Campaigns with leads, plus new ones that so far only have a script.
 function allCampaigns(leads: Lead[], settings: Record<string, CampaignSettings>) {
-  return [...new Set([...campaignsOf(leads), ...Object.keys(settings)])].sort((left, right) => left.localeCompare(right));
+  return [...new Set([...campaignsOf(leads), ...Object.keys(settings), "No campaign"])].sort((left, right) => left === "No campaign" ? 1 : right === "No campaign" ? -1 : left.localeCompare(right));
 }
 
 function Campaigns({ leads, onStart, onView, onStage, onImport, settings, onScript }: { leads: Lead[]; onStart: (name: string) => void; onView: (name: string) => void; onStage: (name: string) => void; onImport: (name?: string) => void; settings: Record<string, CampaignSettings>; onScript: (name: string) => void }) {
@@ -6249,6 +6271,32 @@ function DncList({ onClose, onSaved }: { onClose: () => void; onSaved: (message:
   const [error, setError] = useState<string | null>(null);
   const submit = async (event: FormEvent) => { event.preventDefault(); setBusy(true); setError(null); try { const result = await api<{ suppressed: number; matched: number }>("/api/dnc", { method: "POST", body: JSON.stringify({ numbers: numbers.split(/[\n,;]+/).map((item) => item.trim()).filter(Boolean) }) }); await onSaved(`${result.suppressed} numbers added to DNC; ${result.matched} existing leads suppressed.`); } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not update the DNC list."); } finally { setBusy(false); } };
   return <div className="modal-backdrop"><form className="lead-form" onSubmit={submit} role="dialog" aria-modal="true" aria-labelledby="dnc-list-title"><button type="button" className="close-button" onClick={onClose} aria-label="Close"><X /></button><h2 id="dnc-list-title">Do-not-call list</h2><p>Paste one phone number per line. Matching leads are immediately suppressed.</p>{error && <p className="form-error" role="alert">{error}</p>}<label>Phone numbers<textarea value={numbers} onChange={(event) => setNumbers(event.target.value)} placeholder={"+15551234567\n+15557654321"} required /></label><button className="primary-button" disabled={busy}>{busy ? "Saving…" : "Suppress numbers"}</button></form></div>;
+}
+
+function QuickCall({ onClose, onCall }: { onClose: () => void; onCall: (number: string) => Promise<void> }) {
+  const [number, setNumber] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (busy) return;
+    const parsed = normalizePhone(number);
+    if (!parsed.ok || parsed.extension) { setError("Enter a valid phone number with its country code."); return; }
+    setBusy(true); setError("");
+    try { await onCall(parsed.phone); } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not start the call."); } finally { setBusy(false); }
+  };
+  return <div className="modal-backdrop"><form className="lead-form" onSubmit={(event) => void submit(event)} role="dialog" aria-modal="true" aria-labelledby="quick-call-title">
+    <button type="button" className="close-button" onClick={onClose} aria-label="Close" disabled={busy}><X size={18} /></button>
+    <h2 id="quick-call-title">Call a number</h2>
+    <p>Enter a number to call. It will be saved under No campaign for your call history.</p>
+    <label>Phone number<input type="tel" autoFocus value={number} onChange={(event) => setNumber(event.target.value)} placeholder="+1 (555) 123-4567" autoComplete="tel" required /></label>
+    <div className="quick-call__keys" role="group" aria-label="Phone keypad">
+      {["1", "2", "3", "4", "5", "6", "7", "8", "9", "+", "0"].map((key) => <button key={key} type="button" className="quiet-button" disabled={busy || (key === "+" && number.length > 0)} onClick={() => { setNumber((current) => current + key); setError(""); }}>{key}</button>)}
+      <button type="button" className="quiet-button" aria-label="Delete last character" title="Delete last character" disabled={busy || !number} onClick={() => { setNumber((current) => current.slice(0, -1)); setError(""); }}><Delete size={18} aria-hidden="true" /></button>
+    </div>
+    {error && <p className="form-error" role="alert">{error}</p>}
+    <button type="submit" className="primary-button" disabled={busy || !number.trim()}><Phone size={16} /> {busy ? "Starting…" : "Call number"}</button>
+  </form></div>;
 }
 
 function CallOutcome({ lead, callId, automations, settings, bookingUrl, onBook, onClose, onSaved }: { lead: Lead; callId?: string; automations?: Automation[]; settings: Record<string, CampaignSettings>; bookingUrl: string; onBook: () => void; onClose: () => void; onSaved: (outcome: string) => Promise<void> }) {
