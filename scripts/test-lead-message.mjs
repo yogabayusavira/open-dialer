@@ -40,6 +40,17 @@ try {
   const setup = await api("/api/setup", { name: "Demo", email: "demo@example.test", company: "Demo", password: "demo-password-123" });
   assert.equal(setup.status, 204, JSON.stringify(setup.body));
   writeFileSync(join(dir, "data", "open-dialer.json"), JSON.stringify({ leads: [{ id: "lead_test", name: "Test", phone: "+12025550100", dnc: false, campaigns: ["Roofing"] }, { id: "blocked", name: "Blocked", phone: "+12025550102", dnc: true }], activity: [], connection: { accountSid: `AC${"1".repeat(32)}`, selectedNumber: "+12025550101", ...seal("token") }, email: { key: seal("re_test"), from: "Demo Sender <demo@example.test>" } }));
+  assert.equal((await fetch(base + "/api/calls/quick-lead", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ phone: "+12025550104" }) })).status, 401);
+  assert.equal((await api("/api/calls/quick-lead", { phone: "123" })).status, 400);
+  assert.equal((await api("/api/calls/quick-lead", { phone: "+12025550102" })).status, 403);
+  const existingLead = await api("/api/calls/quick-lead", { phone: "+12025550100" });
+  assert.equal(existingLead.body.id, "lead_test");
+  assert.deepEqual(existingLead.body.campaigns, ["Roofing", "No campaign"]);
+  const quickLead = await api("/api/calls/quick-lead", { phone: "+12025550104" });
+  assert.equal(quickLead.status, 201);
+  assert.deepEqual(quickLead.body.campaigns, ["No campaign"]);
+  assert.equal((await api("/api/calls/quick-lead", { phone: "2025550104" })).body.id, quickLead.body.id);
+  assert.equal((await api("/api/calls/browser-start", { leadId: quickLead.body.id })).status, 201, "one-off numbers use the existing browser call flow");
   const sms = { leadId: "lead_test", channel: "sms", to: "+12025550100", text: "Hello", campaign: "Roofing" };
   const submitted = await api("/api/lead-message", sms);
   assert.equal(submitted.status, 200);

@@ -2238,6 +2238,29 @@ async function route(req, res, url) {
       for (const item of prices) if (item) totals[item.currency] = (totals[item.currency] || 0) + item.amount;
       return json(res, 200, { totals, checked: selected.length, missing: prices.filter((item) => !item).length, remaining: ids.length - selected.length, withoutIds: calls.filter((call) => !call.sid && !call.leadLegSid).length });
     }
+    if (url.pathname === "/api/calls/quick-lead" && req.method === "POST") {
+      const { phone } = await getBody(req);
+      const raw = typeof phone === "string" ? phone.trim() : "";
+      const digits = raw.replace(/\D/g, "");
+      const number = raw.startsWith("+") ? `+${digits}` : digits.length === 10 ? `+1${digits}` : digits.length === 11 && digits.startsWith("1") ? `+${digits}` : "";
+      if (!/^\+[1-9]\d{7,14}$/.test(number) || /[^\d\s()+.\-]/.test(raw)) return json(res, 400, { error: "Enter a valid number with its country code." });
+      const state = await readState();
+      if (!state.connection?.selectedNumber) return json(res, 409, { error: "Connect Twilio and select a calling number in Settings first." });
+      const key = phoneKey(number);
+      const matches = state.leads.filter((lead) => phoneKey(lead.phone) === key);
+      if (state.dncNumbers.includes(key) || matches.some((lead) => lead.dnc || lead.testOnly)) return json(res, 403, { error: "This number is suppressed and cannot be called." });
+      const existing = matches.find(canSee);
+      if (existing) {
+        if (!existing.campaigns?.includes("No campaign")) { existing.campaigns = [...(existing.campaigns || []), "No campaign"]; await writeState(state); }
+        return json(res, 200, existing);
+      }
+      if (matches.length) return json(res, 403, { error: "This number belongs to a lead you can't access." });
+      const lead = { id: `lead_${Date.now()}_${randomBytes(3).toString("hex")}`, name: "", company: "Unassigned", role: "Contact", phone: number, extension: "", timezone: "Unknown", status: "New", campaigns: ["No campaign"], ...(isOwner() ? {} : { assignedTo: currentUser().id }), dnc: false, note: "Added from a one-off call.", due: "Unscheduled" };
+      state.leads.unshift(lead);
+      activity(state, "Lead added", `${number} · one-off call`, lead.id);
+      await writeState(state);
+      return json(res, 201, lead);
+    }
     if (url.pathname === "/api/leads" && req.method === "POST") {
       const body = await getBody(req);
       if (!phoneKey(body.phone))
