@@ -4,6 +4,7 @@ import "@xyflow/react/dist/style.css";
 import { createRoot } from "react-dom/client";
 import { createPortal } from "react-dom";
 import { preparePhoneAudio } from "./phone-audio";
+import { incomingLead } from "./incoming-caller";
 import {
   Inbox,
   Send,
@@ -1574,6 +1575,7 @@ function App() {
       </main>
     );
   const campaigns = allCampaigns(state.leads, state.campaignSettings || {});
+  const caller = incoming ? incomingLead(incoming.from, state.leads) : undefined;
   // One campaign for the whole app, picked anywhere. The first campaign is the default; "All campaigns" only when chosen.
   const singleCampaign = campaigns.includes(campaign) ? campaign : campaigns[0] || "";
   // A text or email is tagged with the campaign being called (the Dialer's), or the lead's only campaign.
@@ -1789,7 +1791,7 @@ function App() {
         )}
         {incoming && <div className="incoming-call" role="region" aria-label={incoming.answered ? "Incoming call in progress" : "Incoming call"} aria-live="polite">
           <span className="incoming-call__icon"><PhoneCall size={20} aria-hidden="true" /></span>
-          <div><b>{incoming.answered ? "Incoming call connected" : "Incoming call"}</b><span>{incoming.from}</span></div>
+          <div><b>{caller?.name || (caller?.company !== "Unassigned" && caller?.company) || "Incoming call"}</b><span>{incoming.answered ? "Connected" : "Incoming call"} · {formatPhone(incoming.from)}{caller?.name && caller.company && caller.company !== "Unassigned" ? ` · ${caller.company}` : ""}</span></div>
           <div className="incoming-call__actions">{incoming.answered ? <><button type="button" className="quiet-button" aria-pressed={incoming.muted} onClick={() => { incoming.call.mute(!incoming.muted); setIncoming({ ...incoming, muted: !incoming.muted }); }}>{incoming.muted ? "Unmute" : "Mute"}</button><button type="button" className="quiet-button" onClick={() => incoming.call.disconnect()}>Hang up</button></> : <><button type="button" className="quiet-button" onClick={() => incoming.call.reject()}>Decline</button><button type="button" className="primary-button" onClick={() => void answerIncoming(incoming.call)}>Answer</button></>}</div>
         </div>}
         <div className="page-enter" key={`content-${screen}`}>
