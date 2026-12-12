@@ -5,12 +5,15 @@ import { createRoot } from "react-dom/client";
 import { createPortal } from "react-dom";
 import { preparePhoneAudio } from "./phone-audio";
 import { incomingLead } from "./incoming-caller";
+import { defaultDnd, dndActive, dndAllowsAlert, dndScheduleEnd, type DndOptions } from "./dnd";
 import {
   Inbox,
   Send,
   Hourglass,
   Activity,
   BadgeCheck,
+  Bell,
+  BellOff,
   CalendarClock,
   Check,
   ChevronLeft,
@@ -45,6 +48,7 @@ import {
   SlidersHorizontal,
   Settings2,
   Sparkles,
+  Star,
   MirrorRectangular,
   Opacity,
   UserPlus,
@@ -210,7 +214,8 @@ type State = {
   activity: { id: string; at: string; action: string; detail: string; leadId?: string }[];
   connection: Connection | null;
   calls: CallRecord[];
-  messages?: { sid: string; from: string; leadId: string; body: string; at: string; mediaCount: number; direction?: "outgoing"; channel?: "email"; campaign?: string; provider?: string; threadId?: string; sender?: string; subject?: string; status?: string; statusTracking?: boolean; statusError?: string }[];
+  messages?: { sid: string; from: string; leadId: string; body: string; at: string; mediaCount: number; recordingSid?: string; seconds?: number; direction?: "outgoing"; channel?: "email"; campaign?: string; provider?: string; threadId?: string; sender?: string; subject?: string; status?: string; statusTracking?: boolean; statusError?: string }[];
+  unibox?: { read: string[]; starred: string[] };
   dncNumbers: string[];
   callbackReachable?: boolean;
   settings?: { bookingUrl?: string; fields?: string[]; features?: Partial<Features> };
@@ -243,7 +248,7 @@ const canManagePerson = (me: Member, member: Member) => !member.serverRole || (m
 type LinkResult = { emailed?: boolean; link?: string; emailError?: string };
 type NumberOption = { sid: string; number: string; label: string };
 type Session = { authenticated: boolean; firstRun?: boolean };
-type Screen = "home" | "queue" | "scripts" | "automations" | "voicemails" | "campaigns" | "calls" | "leads" | "followups" | "activity" | "pipeline" | "analytics" | "settings" | "unibox";
+type Screen = "home" | "queue" | "scripts" | "automations" | "voicemails" | "campaigns" | "calls" | "leads" | "followups" | "activity" | "pipeline" | "analytics" | "settings" | "unibox" | "calendar";
 type Appearance = "dark" | "light" | "cubes" | "matrix" | "hacker";
 // Every look, in the order the sidebar switch and Settings → Appearance show them.
 const themes = [
@@ -308,6 +313,7 @@ const nav = [
   { id: "home", key: "home", label: "Dashboard", icon: House, group: "" },
   { id: "tasks", key: "followups", label: "Tasks", icon: ListChecks, group: "" },
   { id: "unibox", key: "unibox", label: "Unibox", icon: Inbox, group: "" },
+  { id: "calendar", key: "calendar", label: "Calendar", icon: CalendarDays, group: "" },
   // Campaigns sits right above the picker: you create campaigns here, and they're what the picker lists.
   { id: "campaigns", key: "campaigns", label: "Campaigns", icon: Megaphone, group: "" },
   { id: "dashboard", key: "queue", label: "Dialer", icon: Headset, group: "campaign" },
@@ -1023,7 +1029,7 @@ function Welcome({ token, onDone }: { token: string; onDone: () => void }) {
 // The current screen (and the open lead on the dashboard) lives in the address, e.g. #dashboard/lead_123,
 // so reload, back/forward and bookmarks keep it.
 // #dashboard stays the Dialer so old links keep working; the Dashboard page is #home.
-const screenHashes: Record<Screen, string> = { home: "home", queue: "dashboard", scripts: "scripts", automations: "automations", voicemails: "voicemails", campaigns: "campaigns", leads: "leads", calls: "calls", followups: "tasks", activity: "activity", pipeline: "pipeline", analytics: "analytics", settings: "settings", unibox: "unibox" };
+const screenHashes: Record<Screen, string> = { home: "home", queue: "dashboard", scripts: "scripts", automations: "automations", voicemails: "voicemails", campaigns: "campaigns", leads: "leads", calls: "calls", followups: "tasks", activity: "activity", pipeline: "pipeline", analytics: "analytics", settings: "settings", unibox: "unibox", calendar: "calendar" };
 // The logo is the owner's artwork; which color version shows is set in CSS by theme.
 function Brand() {
   return (
@@ -1046,6 +1052,13 @@ function welcomeFromHash() {
 }
 function screenFromPath(): Screen {
   return (Object.keys(screenHashes) as Screen[]).find((key) => screenHashes[key] === pathParts().page) || "home";
+}
+function playInboxSound(sound: AudioContext | null) {
+  if (sound?.state !== "running") return;
+  const tone = sound.createOscillator(); const volume = sound.createGain();
+  tone.type = "sine"; tone.frequency.value = 660;
+  volume.gain.setValueAtTime(0.0001, sound.currentTime); volume.gain.exponentialRampToValueAtTime(0.07, sound.currentTime + 0.02); volume.gain.exponentialRampToValueAtTime(0.0001, sound.currentTime + 0.28);
+  tone.connect(volume); volume.connect(sound.destination); tone.start(); tone.stop(sound.currentTime + 0.3);
 }
 
 function App() {
@@ -1074,6 +1087,8 @@ function App() {
     return () => window.removeEventListener("popstate", onBack);
   }, []);
   const [state, setState] = useState<State | null>(null);
+  const stateRef = useRef<State | null>(state);
+  stateRef.current = state;
   const [pageActions, setPageActions] = useState<HTMLDivElement | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [pendingTextSid, setPendingTextSid] = useState<string | null>(null);
@@ -1109,6 +1124,93 @@ function App() {
   const [appearance, setAppearance] = useState<Appearance>(() => { const saved = localStorage.getItem("open-dialer-theme"); return saved === "dark" || saved === "cubes" || saved === "matrix" || saved === "hacker" ? saved : "light"; });
   const [glass, setGlass] = useState(() => { try { return localStorage.getItem("open-dialer-glass") === "on"; } catch { return false; } });
   const [wallpaper, setWallpaper] = useState(() => { try { return localStorage.getItem("open-dialer-wallpaper") || ""; } catch { return ""; } });
+  const [notificationPermission, setNotificationPermission] = useState(() => typeof Notification === "undefined" ? "unavailable" : Notification.permission);
+  const [notificationSound, setNotificationSound] = useState(false);
+  const [alertsEnabled, setAlertsEnabled] = useState(() => { try { return localStorage.getItem("open-dialer-inbox-sound") === "on"; } catch { return false; } });
+  const [dnd, setDnd] = useState<DndOptions>(() => { try { return { ...defaultDnd, ...JSON.parse(localStorage.getItem("open-dialer-dnd") || "{}") }; } catch { return defaultDnd; } });
+  const [dndClock, setDndClock] = useState(Date.now());
+  const [dndSettingsOpen, setDndSettingsOpen] = useState(false);
+  const doNotDisturb = dndActive(dnd, new Date(dndClock));
+  const dndRef = useRef(dnd);
+  dndRef.current = dnd;
+  const recentDndCalls = useRef(new Map<string, number>());
+  useEffect(() => { try { localStorage.setItem("open-dialer-dnd", JSON.stringify(dnd)); } catch { /* storage unavailable */ } }, [dnd]);
+  useEffect(() => {
+    const sync = (event: StorageEvent) => {
+      if (event.key === "open-dialer-dnd") { try { setDnd({ ...defaultDnd, ...JSON.parse(event.newValue || "{}") }); } catch { /* ignore invalid preferences */ } }
+      if (event.key === "open-dialer-inbox-sound") setAlertsEnabled(event.newValue === "on");
+    };
+    window.addEventListener("storage", sync);
+    return () => window.removeEventListener("storage", sync);
+  }, []);
+  useEffect(() => { const timer = window.setInterval(() => setDndClock(Date.now()), 15000); return () => window.clearInterval(timer); }, []);
+  const notificationAudio = useRef<AudioContext | null>(null);
+  const knownInbox = useRef<{ workspace: string; ids: Set<string> } | null>(null);
+  const enableInboxNotifications = async () => {
+    try {
+      const permission = typeof Notification !== "undefined" && Notification.permission === "default" ? Notification.requestPermission() : null;
+      notificationAudio.current ||= new AudioContext();
+      await notificationAudio.current.resume();
+      setNotificationSound(notificationAudio.current.state === "running");
+      setAlertsEnabled(true);
+      try { localStorage.setItem("open-dialer-inbox-sound", "on"); } catch { /* storage unavailable */ }
+      const result = permission ? await permission : typeof Notification !== "undefined" ? Notification.permission : "unavailable";
+      setNotificationPermission(result);
+      if (result === "denied") setNotice("Sound is on. Allow notifications in your browser's site settings to see alerts.");
+    } catch { setNotice("Could not enable notification sound. Check your browser's sound settings."); }
+  };
+  const toggleInboxAlerts = () => {
+    const next = !doNotDisturb;
+    setDnd((old) => ({ ...old, enabled: next, until: null, snoozeUntil: next ? null : dndScheduleEnd(old) }));
+    if (!next && !alertsEnabled) void enableInboxNotifications();
+  };
+  useEffect(() => {
+    let enabled = false;
+    try { enabled = localStorage.getItem("open-dialer-inbox-sound") === "on"; } catch { /* storage unavailable */ }
+    if (!enabled) return;
+    const unlock = () => { void enableInboxNotifications(); };
+    window.addEventListener("pointerdown", unlock, { once: true });
+    return () => window.removeEventListener("pointerdown", unlock);
+  }, []);
+  useEffect(() => {
+    if (!state) return;
+    const messages = (state.messages || []).filter((message) => message.direction !== "outgoing");
+    const ids = new Set(messages.map((message) => message.sid));
+    const previous = knownInbox.current;
+    knownInbox.current = { workspace: state.workspace.id, ids };
+    if (!previous || previous.workspace !== state.workspace.id) return;
+    const arrived = messages.filter((message) => !previous.ids.has(message.sid));
+    if (!arrived.length || !alertsEnabled) return;
+    const allowed = arrived.filter((item) => {
+      const starKey = item.leadId ? `lead:${item.leadId}` : item.channel === "email" ? `email:${item.threadId || item.sid}` : item.from?.replace(/\D/g, "") ? `phone:${item.from.replace(/\D/g, "")}` : `unknown:${item.sid}`;
+      return dndAllowsAlert(dnd, doNotDisturb, item.recordingSid ? "voicemail" : item.channel === "email" ? "email" : "sms", item.from || "", Boolean(state.unibox?.starred.includes(starKey)));
+    });
+    const visible = doNotDisturb && dnd.showPopups ? arrived : allowed;
+    if (allowed.length) playInboxSound(notificationAudio.current);
+    if (visible.length && typeof Notification !== "undefined" && Notification.permission === "granted") {
+      const item = visible[0];
+      const title = visible.length > 1 ? `${visible.length} new messages` : item.recordingSid ? "New voicemail" : item.channel === "email" ? "New email" : "New text";
+      try {
+        const notification = new Notification(title, { silent: true, body: visible.length > 1 ? "Open Unibox to see them." : state.leads.find((lead) => lead.id === item.leadId)?.name || item.from || "Open Unibox to view it." });
+        notification.onclick = () => { window.focus(); setScreen("unibox"); notification.close(); };
+      } catch { /* Browser does not support notifications in this context. */ }
+    }
+  }, [state, alertsEnabled, doNotDisturb, dnd]);
+  const reminderCursor = useRef<{ workspace: string; at: number; seen: Set<string> } | null>(null);
+  useEffect(() => {
+    if (!state) return;
+    const previous = reminderCursor.current;
+    if (!previous || previous.workspace !== state.workspace.id) { reminderCursor.current = { workspace: state.workspace.id, at: dndClock, seen: new Set() }; return; }
+    const due = (state.tasks || []).filter((task) => { const at = Date.parse(task.due); return !task.doneAt && Number.isFinite(at) && at > previous.at && at <= dndClock && !previous.seen.has(`${task.id}:${task.due}`); });
+    previous.at = dndClock;
+    for (const task of due) previous.seen.add(`${task.id}:${task.due}`);
+    if (!due.length || !alertsEnabled) return;
+    const audible = dndAllowsAlert(dnd, doNotDisturb, "reminders");
+    if (audible) playInboxSound(notificationAudio.current);
+    if ((audible || dnd.showPopups) && typeof Notification !== "undefined" && Notification.permission === "granted") {
+      try { const reminder = new Notification(due.length === 1 ? "Task due" : `${due.length} tasks due`, { silent: true, body: due.length === 1 ? due[0].title : "Open Tasks to see them." }); reminder.onclick = () => { window.focus(); setScreen("followups"); reminder.close(); }; } catch { /* Browser does not support notifications in this context. */ }
+    }
+  }, [state, dndClock, alertsEnabled, doNotDisturb, dnd]);
 
   const refresh = async () => {
     try {
@@ -1234,6 +1336,15 @@ function App() {
       if (generation !== incomingGeneration.current) return;
       const receive = (call: Call) => {
         if (activeCallRef.current || incomingRef.current) { call.reject(); return; }
+        const dndState = dndRef.current;
+        const from = call.parameters.From || "";
+        const number = from.replace(/\D/g, "");
+        const now = Date.now();
+        const last = number ? recentDndCalls.current.get(number) : undefined;
+        if (number) recentDndCalls.current.set(number, now);
+        const matched = incomingLead(from, stateRef.current?.leads || []);
+        const starred = matched && stateRef.current?.unibox?.starred.includes(`lead:${matched.id}`);
+        if (!dndAllowsAlert(dndState, dndActive(dndState), "calls", from, Boolean(starred), Boolean(last && now - last <= 15 * 60_000))) { call.ignore(); void refresh(); return; }
         setAutoNext(null);
         const next = { call, from: call.parameters.From || "Unknown caller", answered: false, muted: false };
         incomingRef.current = next;
@@ -1280,21 +1391,12 @@ function App() {
   }, [state?.settings?.features?.incomingCalls, incoming, activeCall, listening]);
   // Every 15 s where new calls and messages matter most, otherwise every minute so the Unibox badge still turns up.
   useEffect(() => {
-    const busy = listening === "ready" || screen === "calls" || screen === "unibox";
+    const busy = listening === "ready" || screen === "calls" || screen === "unibox" || notificationSound || notificationPermission === "granted";
     const timer = window.setInterval(() => { if (busy || !document.hidden) void refresh(); }, busy ? 15000 : 60000);
     return () => window.clearInterval(timer);
-  }, [listening, screen]);
-  // Unread Unibox messages: anything received after you last had the Unibox open on this device.
-  // shortcut: kept per device, not per account; move to the server if people use several computers.
-  const [uniboxSeen, setUniboxSeen] = useState(() => localStorage.getItem("open-dialer-unibox-seen") || "");
+  }, [listening, screen, notificationSound, notificationPermission]);
   const received = (state?.messages || []).filter((message) => message.direction !== "outgoing");
-  const unread = received.filter((message) => message.at > uniboxSeen).length;
-  const newest = received.reduce((latest, message) => (message.at > latest ? message.at : latest), "");
-  useEffect(() => {
-    if (screen !== "unibox" || !newest || newest <= uniboxSeen) return;
-    setUniboxSeen(newest);
-    localStorage.setItem("open-dialer-unibox-seen", newest);
-  }, [screen, newest, uniboxSeen]);
+  const unread = received.filter((message) => !state?.unibox?.read.includes(message.sid)).length;
   const hungUpByMe = useRef(false);
   // Set while a voicemail drop is under way, so the hang-up that follows logs it instead of asking.
   const droppedVoicemail = useRef<string | null>(null);
@@ -1559,7 +1661,7 @@ function App() {
     // A grey outline of the real layout, so the page fills in rather than jumping from a blank screen.
     return (
       <main className="app-shell is-loading" aria-busy="true">
-        <aside className="sidebar">
+      <aside className="sidebar">
           <Brand />
           <div className="skeleton-nav">{Array.from({ length: 7 }, (_, index) => <i className="skeleton" key={index} />)}</div>
         </aside>
@@ -1655,6 +1757,7 @@ function App() {
       {!wallpaper && (appearance === "matrix" || appearance === "hacker") && <MatrixRain />}
       {appearance === "hacker" && <HackerVisitor />}
       {showWizard && <SetupWizard state={state} local={localSetup} onLocal={changeLocalSetup} onRefresh={refresh} onClose={closeWizard} />}
+      <div className="sidebar-dnd" aria-label="Do Not Disturb controls"><button type="button" className="sidebar-inbox-alerts" aria-label={`Do not disturb ${doNotDisturb ? "on" : "off"}`} aria-pressed={doNotDisturb} title={`Do not disturb ${doNotDisturb ? "on" : "off"} · Click to ${doNotDisturb ? "turn off" : "turn on"}`} onClick={toggleInboxAlerts}>{doNotDisturb ? <BellOff size={19} /> : <Bell size={19} />}</button><button type="button" className="sidebar-dnd__settings" aria-label="Do Not Disturb settings" title="Do Not Disturb settings" onClick={() => setDndSettingsOpen(true)}><SlidersHorizontal size={13} /></button></div>
       <aside className="sidebar">
         <Brand />
         <div className="workspace-label">Workspace</div>
@@ -1679,6 +1782,7 @@ function App() {
           ))}
         </nav>
         <div className="sidebar-footer">
+
           {(() => {
             // One button: shows the current theme and steps to the next one.
             const at = themes.findIndex((theme) => theme.value === (appearance === "hacker" ? "matrix" : appearance));
@@ -1921,7 +2025,8 @@ function App() {
           />
         )}
         {screen === "analytics" && <Analytics calls={scoped.calls} team={state.team} isOwner={state.me.role === "owner"} campaign={activeCampaign} onOpenCalls={() => setScreen("calls")} />}
-        {screen === "unibox" && <Unibox messages={state.messages || []} leads={state.leads} onRefresh={refresh} onCompose={openLeadMessage} onOpenLead={(id) => { setSelectedId(id); setScreen("queue"); }} onSetup={() => { setSettingsPage({ page: "incoming", key: Date.now() }); setScreen("settings"); }} />}
+        {screen === "unibox" && <Unibox messages={state.messages || []} markers={state.unibox || { read: [], starred: [] }} leads={state.leads} onRefresh={refresh} onCompose={openLeadMessage} onOpenLead={(id) => { setSelectedId(id); setScreen("queue"); }} onSetup={() => { setSettingsPage({ page: "incoming", key: Date.now() }); setScreen("settings"); }} />}
+        {screen === "calendar" && <CalendarPage />}
         {screen === "home" && (
           <Home
             state={state}
@@ -2013,6 +2118,7 @@ function App() {
         setQuickCallOpen(false);
         await prepareCall(lead, true);
       }} />}
+      {dndSettingsOpen && <DndSettings value={dnd} onChange={setDnd} onEnableAlerts={enableInboxNotifications} onClose={() => setDndSettingsOpen(false)} />}
       {outcomeLead && <CallOutcome lead={outcomeLead} callId={lastStartedCall.current?.leadId === outcomeLead.id && Date.now() - lastStartedCall.current.startedAt < 6 * 60 * 60 * 1000 ? lastStartedCall.current.callId : undefined} automations={state.automations} settings={state.campaignSettings || {}} bookingUrl={state.settings?.bookingUrl || ""} onBook={() => void startBooking(outcomeLead)} onClose={() => setOutcomeLead(null)} onSaved={async (outcome) => {
         const oneOff = lastStartedCall.current?.leadId === outcomeLead.id && lastStartedCall.current.oneOff;
         lastStartedCall.current = null;
@@ -2163,7 +2269,52 @@ function LeadMessageComposer({ lead, channel, campaign, gmail, sender, center, i
   </form>;
 }
 
-function Unibox({ messages, leads, onRefresh, onCompose, onOpenLead, onSetup }: { messages: NonNullable<State["messages"]>; leads: Lead[]; onRefresh: () => Promise<unknown>; onCompose: (lead: Lead, channel: "sms" | "email") => void; onOpenLead: (id: string) => void; onSetup: () => void }) {
+type CalendarData = { connected: boolean; configured?: boolean; redirect?: string; calendars?: { id: string; name: string; writable: boolean; primary: boolean }[]; events?: { id: string; calendarId: string; calendarName: string; title: string; start: { date?: string; dateTime?: string }; end: { date?: string; dateTime?: string }; location: string; description: string; meetingLink: string }[] };
+function CalendarPage() {
+  const [month, setMonth] = useState(() => { const date = new Date(); return new Date(date.getFullYear(), date.getMonth(), 1); });
+  const [data, setData] = useState<CalendarData | null>(null);
+  const [error, setError] = useState(""); const [busy, setBusy] = useState(false); const [creating, setCreating] = useState(false);
+  const [title, setTitle] = useState(""); const [start, setStart] = useState(""); const [end, setEnd] = useState(""); const [calendarId, setCalendarId] = useState(""); const [location, setLocation] = useState(""); const [description, setDescription] = useState("");
+  const load = async () => {
+    setError("");
+    try {
+      const next = new Date(month.getFullYear(), month.getMonth() + 1, 1);
+      const result = await api<CalendarData>(`/api/calendar?${new URLSearchParams({ from: month.toISOString(), to: next.toISOString() })}`);
+      setData(result); setCalendarId((old) => result.calendars?.some((calendar) => calendar.id === old && calendar.writable) ? old : result.calendars?.find((calendar) => calendar.primary && calendar.writable)?.id || result.calendars?.find((calendar) => calendar.writable)?.id || "");
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not load Google Calendar."); }
+  };
+  useEffect(() => { void load(); }, [month]);
+  const connect = async () => { setBusy(true); setError(""); try { const result = await api<{ url: string }>("/api/calendar/start", { method: "POST" }); window.location.assign(result.url); } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not connect Google Calendar."); setBusy(false); } };
+  const create = async (event: FormEvent) => {
+    event.preventDefault(); setBusy(true); setError("");
+    try { const startDate = new Date(start); const endDate = new Date(end); if (!Number.isFinite(startDate.getTime()) || !Number.isFinite(endDate.getTime()) || endDate <= startDate) throw new Error("Choose a valid start and end time."); await api("/api/calendar/events", { method: "POST", body: JSON.stringify({ calendarId, title, start: startDate.toISOString(), end: endDate.toISOString(), location, description }) }); setCreating(false); setTitle(""); setStart(""); setEnd(""); setLocation(""); setDescription(""); const target = new Date(startDate.getFullYear(), startDate.getMonth(), 1); if (target.getTime() !== month.getTime()) setMonth(target); else await load(); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : "Could not save the event."); } finally { setBusy(false); }
+  };
+  return <section className="calendar-page" aria-label="Google Calendar">
+    {!data?.connected ? <div className="settings-panel calendar-connect"><CalendarDays size={24} /><h2>Connect Google Calendar</h2><p>See your meetings and create calendar entries here. Bookings made through your existing link can appear when they sync to Google Calendar.</p><p>Your calendar is connected to your own Open Dialer account. Events created here do not send invitations.</p><button type="button" className="primary-button" disabled={busy} onClick={() => void connect()}>{busy ? "Connecting…" : "Connect Google Calendar"}</button><details><summary>Google setup</summary><ol><li>In <a href="https://console.cloud.google.com/" target="_blank" rel="noreferrer">Google Cloud Console <ExternalLink size={13} /></a>, select the project used for your Open Dialer Google client and enable the Google Calendar API.</li><li>In the OAuth consent screen, add the Calendar events and calendar list permissions. If the app is in testing, add each person who needs to connect as a test user.</li><li>Add this authorized redirect URI to the web OAuth client:</li></ol><code>{data?.redirect || `${window.location.origin}/api/calendar/callback`}</code><p>A server admin can configure the Google client under Admin settings → Server. If this is a local temporary tunnel, the redirect URI may change when the tunnel restarts.</p></details></div> : <>
+      <div className="settings-panel calendar-toolbar"><div><h2>{month.toLocaleDateString(undefined, { month: "long", year: "numeric" })}</h2><p>Your connected calendars · Times shown in your device time zone</p></div><div className="calendar-toolbar__actions"><button type="button" className="quiet-button" aria-label="Previous month" onClick={() => setMonth(new Date(month.getFullYear(), month.getMonth() - 1, 1))}><ChevronLeft size={16} /></button><button type="button" className="quiet-button" onClick={() => { const now = new Date(); setMonth(new Date(now.getFullYear(), now.getMonth(), 1)); }}>Today</button><button type="button" className="quiet-button" aria-label="Next month" onClick={() => setMonth(new Date(month.getFullYear(), month.getMonth() + 1, 1))}><ChevronRight size={16} /></button><button type="button" className="primary-button" disabled={!calendarId} onClick={() => setCreating(true)}><Plus size={16} /> New event</button></div></div>
+      <div className="settings-panel calendar-agenda">{data.events?.length ? data.events.map((event) => { const allDay = Boolean(event.start.date && !event.start.dateTime); const date = allDay ? new Date(`${event.start.date}T00:00:00`) : new Date(event.start.dateTime || ""); return <article className="calendar-event" key={`${event.calendarId}:${event.id}`}><div className="calendar-event__date"><b>{date.toLocaleDateString(undefined, { day: "numeric" })}</b><span>{date.toLocaleDateString(undefined, { weekday: "short" })}</span></div><div><h3>{event.title}</h3><p>{allDay ? "All day" : `${date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}${event.end.dateTime ? ` – ${new Date(event.end.dateTime).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}` : ""}`} · {event.calendarName}{event.location ? ` · ${event.location}` : ""}</p>{event.meetingLink && <a href={event.meetingLink} target="_blank" rel="noreferrer">Join meeting <ExternalLink size={13} /></a>}</div></article>; }) : <div className="calendar-empty"><CalendarDays size={24} /><b>No events this month</b><span>Your events will appear here when they are added to your connected calendars.</span></div>}</div>
+      <button type="button" className="text-link" onClick={() => { if (window.confirm("Disconnect Google Calendar from your Open Dialer account?")) void api("/api/calendar/connection", { method: "DELETE" }).then(() => { setData(null); return load(); }).catch((cause) => setError(cause instanceof Error ? cause.message : "Could not disconnect.")); }}>Disconnect Google Calendar</button>
+    </>}
+    {error && <p className="form-error" role="alert">{error}</p>}
+    {creating && <div className="modal-backdrop" onClick={(event) => { if (event.target === event.currentTarget && !busy) setCreating(false); }}><form className="modal-card calendar-create" role="dialog" aria-modal="true" aria-labelledby="calendar-create-title" onSubmit={(event) => void create(event)}><button type="button" className="close-button" aria-label="Close" disabled={busy} onClick={() => setCreating(false)}><X size={18} /></button><h2 id="calendar-create-title">New calendar event</h2><p>This creates an event on your calendar without sending invitations.</p><label>Title<input value={title} onChange={(event) => setTitle(event.target.value)} required maxLength={200} /></label><label>Calendar<select value={calendarId} onChange={(event) => setCalendarId(event.target.value)} required>{data?.calendars?.filter((calendar) => calendar.writable).map((calendar) => <option key={calendar.id} value={calendar.id}>{calendar.name}</option>)}</select></label><div className="calendar-create__times"><label>Starts<input type="datetime-local" value={start} onChange={(event) => setStart(event.target.value)} required /></label><label>Ends<input type="datetime-local" value={end} onChange={(event) => setEnd(event.target.value)} required /></label></div><label>Location or meeting link<input value={location} onChange={(event) => setLocation(event.target.value)} maxLength={300} /></label><label>Notes<textarea value={description} onChange={(event) => setDescription(event.target.value)} maxLength={2000} rows={3} /></label>{error && <p className="form-error" role="alert">{error}</p>}<button className="primary-button" disabled={busy}>{busy ? "Saving…" : "Create event"}</button></form></div>}
+  </section>;
+}
+
+function DndSettings({ value, onChange, onEnableAlerts, onClose }: { value: DndOptions; onChange: (value: DndOptions) => void; onEnableAlerts: () => Promise<void>; onClose: () => void }) {
+  const change = (part: Partial<DndOptions>) => onChange({ ...value, ...part });
+  const [customUntil, setCustomUntil] = useState("");
+  return <div className="modal-backdrop" onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}><section className="modal-card dnd-settings" role="dialog" aria-modal="true" aria-labelledby="dnd-settings-title">
+    <button type="button" className="close-button" aria-label="Close" onClick={onClose}><X size={18} /></button>
+    <h2 id="dnd-settings-title">Do not disturb</h2><p>Choose which interruptions can reach you on this device. Calls and messages are still received.</p><p role="status"><b>{dndActive(value) ? "On" : "Off"}</b>{value.enabled && value.until && value.until > Date.now() ? ` until ${new Date(value.until).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}` : ""}</p>
+    <div className="dnd-settings__section"><h3>Turn on</h3><div className="dnd-settings__durations"><button type="button" className="quiet-button" onClick={() => change({ enabled: true, until: Date.now() + 15 * 60_000, snoozeUntil: null })}>For 15 minutes</button><button type="button" className="quiet-button" onClick={() => change({ enabled: true, until: Date.now() + 60 * 60_000, snoozeUntil: null })}>For 1 hour</button><button type="button" className="quiet-button" onClick={() => change({ enabled: true, until: Date.now() + 2 * 60 * 60_000, snoozeUntil: null })}>For 2 hours</button><button type="button" className="quiet-button" onClick={() => change({ enabled: true, until: null, snoozeUntil: null })}>Until turned off</button><button type="button" className="quiet-button" onClick={() => change({ enabled: false, until: null, snoozeUntil: dndScheduleEnd(value) })}>Turn off</button></div><div className="dnd-settings__times"><label>Until a specific time<input type="datetime-local" value={customUntil} onChange={(event) => setCustomUntil(event.target.value)} /></label><button type="button" className="quiet-button" disabled={!customUntil || !Number.isFinite(Date.parse(customUntil)) || Date.parse(customUntil) <= Date.now()} onClick={() => change({ enabled: true, until: Date.parse(customUntil), snoozeUntil: null })}>Turn on until then</button></div></div>
+    <div className="dnd-settings__section"><h3>Allow interruptions</h3><div className="dnd-settings__checks">{([ ["calls", "Incoming calls"], ["sms", "Texts"], ["email", "Email"], ["voicemail", "Voicemails"], ["reminders", "Task reminders"], ["allowStarred", "Starred leads"], ["repeatCallers", "Repeat callers within 15 minutes"], ["showPopups", "Show silent message and task notifications"] ] as const).map(([key, label]) => <label key={key}><input type="checkbox" checked={value[key]} onChange={(event) => change({ [key]: event.target.checked })} />{label}</label>)}</div><label>Allow specific numbers or email addresses<textarea value={value.allowNumbers} onChange={(event) => change({ allowNumbers: event.target.value })} placeholder="One number or email address per line" rows={2} /></label><small>Matching contacts can interrupt Do Not Disturb.</small></div>
+    <div className="dnd-settings__section"><h3>Schedule</h3><label><input type="checkbox" checked={value.schedule} onChange={(event) => change({ schedule: event.target.checked })} /> Turn on automatically</label>{value.schedule && <><div className="dnd-settings__times"><label>From<input type="time" value={value.start} onChange={(event) => change({ start: event.target.value })} /></label><label>Until<input type="time" value={value.end} onChange={(event) => change({ end: event.target.value })} /></label></div><div className="dnd-settings__days" role="group" aria-label="Schedule days">{["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((day, i) => <button type="button" key={day} className="quiet-button" aria-pressed={value.days.includes(i)} onClick={() => change({ days: value.days.includes(i) ? value.days.filter((n) => n !== i) : [...value.days, i] })}>{day}</button>)}</div></>}</div>
+    <p className="dnd-settings__note">Schedules and task reminders apply while this browser is open. Incoming call exceptions work while this browser is listening for calls.</p><button type="button" className="quiet-button" onClick={() => void onEnableAlerts()}><Bell size={15} /> Enable browser alerts & sound</button>
+  </section></div>;
+}
+
+function Unibox({ messages, markers, leads, onRefresh, onCompose, onOpenLead, onSetup }: { messages: NonNullable<State["messages"]>; markers: NonNullable<State["unibox"]>; leads: Lead[]; onRefresh: () => Promise<unknown>; onCompose: (lead: Lead, channel: "sms" | "email") => void; onOpenLead: (id: string) => void; onSetup: () => void }) {
   const [selected, setSelected] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [replying, setReplying] = useState(false);
@@ -2171,6 +2322,9 @@ function Unibox({ messages, leads, onRefresh, onCompose, onOpenLead, onSetup }: 
   const [newText, setNewText] = useState(false);
   const [channel, setChannel] = useState<"sms" | "email">("sms");
   const [filter, setFilter] = useState<"all" | "sms" | "email">("all");
+  const [statusFilter, setStatusFilter] = useState<"all" | "unread" | "read" | "starred">("all");
+  const [starUpdates, setStarUpdates] = useState<Record<string, boolean>>({});
+  const [starError, setStarError] = useState("");
   const [visibleThreads, setVisibleThreads] = useState(20);
   useEffect(() => { setVisibleThreads(20); }, [filter]);
   const [recipientId, setRecipientId] = useState("");
@@ -2185,10 +2339,30 @@ function Unibox({ messages, leads, onRefresh, onCompose, onOpenLead, onSetup }: 
     const ordered = [...items].sort((a, b) => a.at.localeCompare(b.at));
     const latest = ordered[ordered.length - 1];
     const lead = leads.find((item) => ordered.some((message) => message.leadId === item.id));
-    return { key, items: ordered, latest, lead, name: lead ? leadLabel(lead) : latest.from || "Unknown sender" };
+    const linkedLeadId = lead?.id || ordered.find((message) => message.leadId)?.leadId;
+    const starKey = linkedLeadId ? `lead:${linkedLeadId}` : latest.channel === "email" ? `email:${latest.threadId || latest.sid}` : latest.from?.replace(/\D/g, "") ? `phone:${latest.from.replace(/\D/g, "")}` : `unknown:${latest.sid}`;
+    return { key, starKey, items: ordered, latest, lead, name: lead ? leadLabel(lead) : latest.from || "Unknown sender" };
   }).sort((a, b) => b.latest.at.localeCompare(a.latest.at));
-  const shown = conversations.filter((thread) => filter === "all" || (filter === "email" ? thread.latest.channel === "email" : thread.latest.channel !== "email"));
-  const active = shown.find((thread) => thread.key === selected) || shown[0];
+  const isUnread = (thread: { items: typeof messages }) => thread.items.some((message) => message.direction !== "outgoing" && !markers.read.includes(message.sid));
+  const isStarred = (key: string) => starUpdates[key] ?? markers.starred.includes(key);
+  const shown = conversations.filter((thread) => (filter === "all" || (filter === "email" ? thread.latest.channel === "email" : thread.latest.channel !== "email")) && (statusFilter === "all" || (statusFilter === "starred" ? isStarred(thread.starKey) : statusFilter === "unread" ? isUnread(thread) : !isUnread(thread))));
+  const active = conversations.find((thread) => thread.key === selected) || shown[0];
+  const mark = async (ids: string[], marker: "read" | "starred", value: boolean) => {
+    if (!ids.length) return;
+    try { await api("/api/unibox/markers", { method: "PATCH", body: JSON.stringify({ ids, marker, value }) }); await onRefresh(); }
+    catch (error) { setReplyError(error instanceof Error ? error.message : "Could not update the inbox."); }
+  };
+  const toggleStar = async (key: string) => {
+    if (key in starUpdates) return;
+    const next = !isStarred(key);
+    setStarUpdates((current) => ({ ...current, [key]: next })); setStarError("");
+    try { await api("/api/unibox/markers", { method: "PATCH", body: JSON.stringify({ ids: [key], marker: "starred", value: next }) }); await onRefresh(); }
+    catch (error) { setStarError(error instanceof Error ? error.message : "Could not update the star."); }
+    finally { setStarUpdates((current) => { const copy = { ...current }; delete copy[key]; return copy; }); }
+  };
+  useEffect(() => {
+    if (active) void mark(active.items.filter((message) => message.direction !== "outgoing" && !markers.read.includes(message.sid)).map((message) => message.sid), "read", true);
+  }, []);
   useEffect(() => { if (messageList.current) messageList.current.scrollTop = messageList.current.scrollHeight; }, [active?.key, active?.latest.sid]);
   const initials = (name: string) => name.trim().split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase() || "?";
   const reply = async (event: FormEvent) => {
@@ -2206,23 +2380,24 @@ function Unibox({ messages, leads, onRefresh, onCompose, onOpenLead, onSetup }: 
   return <section className={`unibox${selected && active?.key === selected ? " unibox--reading" : ""}`} aria-label="Unibox">
     <div className="unibox__layout">
       <aside className="unibox__sidebar" aria-label="Conversations">
-        <div className="unibox__sidebar-heading"><div><h2>Inbox</h2><span>{shown.length} {shown.length === 1 ? "conversation" : "conversations"}</span></div><button type="button" className="quiet-button" onClick={() => setNewText((open) => !open)} aria-expanded={newText}><Plus size={15} /> New message</button></div>
-        <div className="unibox__filters"><div className="segmented" role="group" aria-label="Filter conversations">{([ ["all", "All"], ["sms", "Texts"], ["email", "Email"] ] as const).map(([value, label]) => <button key={value} type="button" className={filter === value ? "is-active" : ""} aria-pressed={filter === value} disabled={replying} onClick={() => { setFilter(value); setSelected(null); setReplyError(""); }}>{label}</button>)}</div></div>
+        <div className="unibox__sidebar-heading"><div><h2>Inbox</h2><span>{shown.length} {shown.length === 1 ? "conversation" : "conversations"}</span></div><div className="unibox__heading-actions"><button type="button" className="quiet-button" onClick={() => setNewText((open) => !open)} aria-expanded={newText}><Plus size={15} /> New message</button></div></div>
+        <div className="unibox__filters"><div className="unibox__status-filters" role="group" aria-label="Filter by message status">{([ ["all", "All"], ["unread", "Unread"], ["read", "Read"], ["starred", "Starred"] ] as const).map(([value, label]) => <button key={value} type="button" className={statusFilter === value ? "is-active" : ""} aria-pressed={statusFilter === value} disabled={replying} onClick={() => { setStatusFilter(value); setSelected(null); setVisibleThreads(20); }}>{label}</button>)}</div><div className="unibox__channel-filters"><span>Channel</span><div className="segmented" role="group" aria-label="Filter by channel">{([ ["all", "All"], ["sms", "Texts"], ["email", "Email"] ] as const).map(([value, label]) => <button key={value} type="button" className={filter === value ? "is-active" : ""} aria-pressed={filter === value} disabled={replying} onClick={() => { setFilter(value); setSelected(null); setReplyError(""); }}>{label}</button>)}</div></div></div>
         {newText && <div className="unibox__new-text"><label htmlFor="unibox-channel">Message type</label><select id="unibox-channel" value={channel} onChange={(event) => { setChannel(event.target.value as "sms" | "email"); setRecipientId(""); }}><option value="sms">Text message</option><option value="email">Email</option></select><label htmlFor="unibox-recipient-search">Find a lead</label><input id="unibox-recipient-search" type="search" value={recipientSearch} onChange={(event) => { setRecipientSearch(event.target.value); setRecipientId(""); }} placeholder="Search name, company, number or email" /><label htmlFor="unibox-recipient">Choose a lead</label><select id="unibox-recipient" value={recipientId} onChange={(event) => setRecipientId(event.target.value)}><option value="">Select a lead…</option>{leads.filter((lead) => (channel === "email" || lead.phone) && `${leadLabel(lead)} ${lead.company} ${lead.phone} ${Object.values(lead.details || {}).join(" ")}`.toLowerCase().includes(recipientSearch.trim().toLowerCase())).map((lead) => <option key={lead.id} value={lead.id}>{leadLabel(lead)}{channel === "sms" && lead.phone ? ` · ${lead.phone}` : ` · ${lead.company}`}</option>)}</select><button type="button" className="quiet-button" disabled={!recipientId} onClick={() => { const lead = leads.find((item) => item.id === recipientId); if (lead) { setNewText(false); setFilter(channel); setSelected(channel === "sms" ? normalizePhone(lead.phone).phone.replace(/\D/g, "") : null); onCompose(lead, channel); } }}>Write {channel === "sms" ? "text" : "email"}</button></div>}
-        {!shown.length ? <div className="unibox__empty-list"><b>{filter === "all" ? "No messages yet" : filter === "sms" ? "No texts yet" : "No emails yet"}</b><p>{filter === "email" ? "Emails sent through Gmail and their replies appear here." : "Incoming texts will appear here."}</p>{filter !== "email" && <button type="button" className="text-link" onClick={onSetup}>Check incoming settings</button>}</div> : <div className="unibox__threads">{shown.slice(0, visibleThreads).map((thread) => <button type="button" key={thread.key} className={`unibox__thread${active?.key === thread.key ? " is-active" : ""}`} aria-current={active?.key === thread.key ? "true" : undefined} aria-label={`${thread.name}, ${messageChannel(thread.latest)}, ${new Date(thread.latest.at).toLocaleDateString()}`} disabled={replying} onClick={() => { setSelected(thread.key); setReplyError(""); }}>
+        {starError && <p className="form-error unibox__star-error" role="alert">{starError}</p>}
+        {!shown.length ? <div className="unibox__empty-list"><b>{statusFilter === "starred" ? "No starred conversations" : statusFilter === "unread" ? "You're all caught up" : statusFilter === "read" ? "No read conversations" : filter === "all" ? "No messages yet" : filter === "sms" ? "No texts yet" : "No emails yet"}</b><p>{statusFilter === "starred" ? "Star a person in the list to find them here." : statusFilter !== "all" ? "Try another filter to see more conversations." : filter === "email" ? "Emails sent through Gmail and their replies appear here." : "Incoming texts and voicemails will appear here."}</p>{statusFilter === "all" && filter !== "email" && <button type="button" className="text-link" onClick={onSetup}>Check incoming settings</button>}</div> : <div className="unibox__threads">{shown.slice(0, visibleThreads).map((thread) => <div key={thread.key} className={`unibox__thread${active?.key === thread.key ? " is-active" : ""}`}><button type="button" className="unibox__thread-open" aria-current={active?.key === thread.key ? "true" : undefined} aria-label={`${thread.name}, ${messageChannel(thread.latest)}, ${new Date(thread.latest.at).toLocaleDateString()}`} disabled={replying} onClick={() => { setSelected(thread.key); setReplyError(""); void mark(thread.items.filter((message) => message.direction !== "outgoing" && !markers.read.includes(message.sid)).map((message) => message.sid), "read", true); }}>
           <span className={`unibox__avatar${thread.lead ? " unibox__avatar--face" : ""}`} aria-hidden="true">{thread.lead ? <LeadFace id={thread.lead.id} /> : initials(thread.name)}</span><span className="unibox__thread-content"><span className="unibox__thread-top"><span className="unibox__thread-name"><b title={thread.name}>{thread.name}</b><span className={`unibox__channel-icon unibox__channel-icon--${messageChannel(thread.latest).toLowerCase()}`}><ChannelIcon name={messageChannel(thread.latest)} /><span className="unibox__channel-tooltip" aria-hidden="true">{messageChannel(thread.latest)}</span></span></span><time dateTime={thread.latest.at}>{new Date(thread.latest.at).toLocaleDateString(undefined, { month: "short", day: "numeric" })}</time></span>
-          <span className="unibox__preview">{thread.latest.direction === "outgoing" ? "You: " : ""}{thread.latest.body || (thread.latest.mediaCount ? "Attachment" : "No text content")}</span></span>
-        </button>)}<MoreRows remaining={Math.max(0, shown.length - visibleThreads)} onMore={() => setVisibleThreads((count) => count + 20)} /></div>}
+          <span className="unibox__preview">{isUnread(thread) && <b>Unread · </b>}{thread.latest.direction === "outgoing" ? "You: " : ""}{thread.latest.body || (thread.latest.mediaCount ? "Attachment" : "No text content")}</span></span>
+        </button><button type="button" className="unibox__star" aria-label={`${isStarred(thread.starKey) ? "Remove star from" : "Star"} ${thread.name}`} aria-pressed={isStarred(thread.starKey)} title={isStarred(thread.starKey) ? "Remove star" : "Star conversation"} disabled={thread.starKey in starUpdates} onClick={() => void toggleStar(thread.starKey)}><Star size={16} fill={isStarred(thread.starKey) ? "currentColor" : "none"} /></button></div>)}<MoreRows remaining={Math.max(0, shown.length - visibleThreads)} onMore={() => setVisibleThreads((count) => count + 20)} /></div>}
       </aside>
       <div className="unibox__conversation" aria-label="Selected conversation">
-        {active ? <><header className="unibox__conversation-header"><button type="button" className="text-link unibox__back" onClick={() => setSelected(null)}>← All conversations</button><span className={`unibox__avatar${active.lead ? " unibox__avatar--face" : ""}`} aria-hidden="true">{active.lead ? <LeadFace id={active.lead.id} /> : initials(active.name)}</span><div><h2>{active.name}{uniboxTags(active).map((tag) => <span key={tag.label} className={`campaign-tag${tag.status ? " campaign-tag--status" : ""}`}>{tag.label}</span>)}</h2><p>{active.latest.channel === "email" ? `Email · ${active.latest.from} · ${active.latest.subject || "No subject"}` : `Text message${active.latest.from ? ` · ${formatPhone(active.latest.from)}` : ""}`}</p></div>{active.lead && <button type="button" className="quiet-button" onClick={() => onOpenLead(active.lead!.id)}>View lead</button>}</header>
+        {active ? <><header className="unibox__conversation-header"><button type="button" className="text-link unibox__back" onClick={() => setSelected(null)}>← All conversations</button><span className={`unibox__avatar${active.lead ? " unibox__avatar--face" : ""}`} aria-hidden="true">{active.lead ? <LeadFace id={active.lead.id} /> : initials(active.name)}</span><div><h2>{active.name}{uniboxTags(active).map((tag) => <span key={tag.label} className={`campaign-tag${tag.status ? " campaign-tag--status" : ""}`}>{tag.label}</span>)}</h2><p>{active.latest.channel === "email" ? `Email · ${active.latest.from} · ${active.latest.subject || "No subject"}` : `Text and voicemail${active.latest.from ? ` · ${formatPhone(active.latest.from)}` : ""}`}</p></div><button type="button" className="quiet-button" onClick={() => void mark(active.items.filter((message) => message.direction !== "outgoing").map((message) => message.sid), "read", false)}>Mark unread</button>{active.lead && <button type="button" className="quiet-button" onClick={() => onOpenLead(active.lead!.id)}>View lead</button>}</header>
           <div className="unibox__messages" ref={messageList}>{active.items.map((message, index) => {
             const day = new Date(message.at).toLocaleDateString(undefined, { month: "long", day: "numeric", year: "numeric" });
             const previous = index ? new Date(active.items[index - 1].at).toLocaleDateString(undefined, { month: "long", day: "numeric", year: "numeric" }) : "";
             const smsStatus = message.direction === "outgoing" && message.channel !== "email" ? message.status : undefined;
             const failed = smsStatus === "failed" || smsStatus === "undelivered";
             const statusLabel = failed ? `Not delivered${message.statusError ? ` (Twilio ${message.statusError})` : ""}` : smsStatus === "delivered" ? "Delivered" : smsStatus === "sent" ? "Sent" : smsStatus ? (message.statusTracking ? "Submitted to Twilio" : "Submitted to Twilio; delivery updates unavailable") : "";
-            return <Fragment key={message.sid}>{day !== previous && <div className="unibox__day"><span>{day}</span></div>}<article className={`unibox__message${message.direction === "outgoing" ? " is-outgoing" : ""}`}><div className="unibox__bubble"><p>{message.body || "No text content"}</p>{message.mediaCount > 0 && <small>{message.mediaCount} attachment{message.mediaCount === 1 ? "" : "s"} not available in Open Dialer yet.</small>}</div><div className="unibox__message-meta"><span>{message.direction === "outgoing" ? "You" : active.name}</span><time dateTime={message.at}>{new Date(message.at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}</time>{statusLabel && <span className={`unibox__delivery${failed ? " is-failed" : ""}`} role="img" aria-label={statusLabel} title={statusLabel}>{failed ? <CircleAlert size={14} /> : smsStatus === "delivered" ? <CheckCheck size={15} /> : smsStatus === "sent" ? <Check size={15} /> : <Clock size={14} />}</span>}</div></article></Fragment>;
+            return <Fragment key={message.sid}>{day !== previous && <div className="unibox__day"><span>{day}</span></div>}<article className={`unibox__message${message.direction === "outgoing" ? " is-outgoing" : ""}`}><div className="unibox__bubble">{message.recordingSid ? <div className="unibox__voicemail"><b>Voicemail{message.seconds ? ` · ${Math.floor(message.seconds / 60)}:${String(message.seconds % 60).padStart(2, "0")}` : ""}</b><audio controls preload="none" aria-label="Play voicemail" src={`/api/unibox/voicemail/${message.recordingSid}`} /></div> : <p>{message.body || "No text content"}</p>}{message.mediaCount > 0 && <small>{message.mediaCount} attachment{message.mediaCount === 1 ? "" : "s"} not available in Open Dialer yet.</small>}</div><div className="unibox__message-meta"><span>{message.direction === "outgoing" ? "You" : active.name}</span><time dateTime={message.at}>{new Date(message.at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}</time>{statusLabel && <span className={`unibox__delivery${failed ? " is-failed" : ""}`} role="img" aria-label={statusLabel} title={statusLabel}>{failed ? <CircleAlert size={14} /> : smsStatus === "delivered" ? <CheckCheck size={15} /> : smsStatus === "sent" ? <Check size={15} /> : <Clock size={14} />}</span>}</div></article></Fragment>;
           })}</div>
           <form className="unibox__reply" onSubmit={(event) => void reply(event)}><label className="sr-only" htmlFor="unibox-reply">Reply to {active.name}</label><div className="unibox__composer"><textarea id="unibox-reply" rows={2} maxLength={1600} disabled={replying} value={drafts[active.key] || ""} onChange={(event) => setDrafts((current) => ({ ...current, [active.key]: event.target.value }))} placeholder={`Message ${active.name}…`} /><div className="unibox__composer-footer"><span>{active.latest.channel === "email" ? "Email" : "SMS"} · {drafts[active.key]?.length || 0}/1600</span><button className="primary-button" type="submit" disabled={replying || !drafts[active.key]?.trim()}><Send size={15} /> {replying ? "Sending…" : active.latest.channel === "email" ? "Send email" : "Send text"}</button></div></div>{replyError && <p className="form-error" role="alert">{replyError}</p>}</form>
         </> : <div className="unibox__empty-conversation"><b>Your conversations will appear here</b><p>Select a conversation to read and reply.</p></div>}

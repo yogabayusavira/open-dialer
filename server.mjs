@@ -31,6 +31,7 @@ const database = databaseUrl ? new pg.Pool({ connectionString: databaseUrl }) : 
 let databaseReady;
 const loginAttempts = new Map();
 const gmailAuthorizations = new Map();
+const calendarAuthorizations = new Map();
 // Each request runs with its signed-in user and their company's workspace id; storage reads and writes use it.
 const requestContext = new AsyncLocalStorage();
 // The workspace that existed before accounts keeps its original row id, so its data didn't have to move.
@@ -366,7 +367,8 @@ async function deleteCompanyData(ws) {
   const store = requestContext.getStore();
   await requestContext.run({ ...store, ws }, async () => {
     const state = await readState();
-    const ids = [...state.voicemails.map((item) => `voicemail-file:${item.id}`), ...new Set([...Object.keys(state.campaignSettings), ...state.leads.flatMap((lead) => lead.campaigns || [])].map((name) => `script-pdf:${name}`))];
+    const accounts = await readAccounts();
+    const ids = [...state.voicemails.map((item) => `voicemail-file:${item.id}`), ...accounts.users.filter((user) => user.workspace === ws).map((user) => `calendar-user:${user.id}`), ...new Set([...Object.keys(state.campaignSettings), ...state.leads.flatMap((lead) => lead.campaigns || [])].map((name) => `script-pdf:${name}`))];
     for (const id of ids) await writeBlob(scopedBlob(id), null);
     const client = await databaseClient();
     if (client) {
@@ -600,7 +602,18 @@ function scopedBlob(id) {
   const ws = currentWorkspace();
   return ws === legacyWorkspace ? id : `${ws}:${id}`;
 }
+function inboxStarKey(message) {
+  if (message.leadId) return `lead:${message.leadId}`;
+  if (message.channel === "email") return `email:${message.threadId || message.sid}`;
+  return message.from?.replace(/\D/g, "") ? `phone:${message.from.replace(/\D/g, "")}` : `unknown:${message.sid}`;
+}
 function safeState(state) {
+  const { uniboxByUser, ...safe } = state;
+  const markers = uniboxByUser?.[currentUser()?.id] || { read: [], starred: [] };
+  const visibleMessages = state.messages || [];
+  const legacyStars = new Map(visibleMessages.map((message) => [message.sid, inboxStarKey(message)]));
+  const permittedStars = new Set(visibleMessages.map(inboxStarKey));
+  const starred = [...new Set((markers.starred || []).map((id) => legacyStars.get(id) || id).filter((id) => permittedStars.has(id)))];
   const { authToken, tokenCiphertext, iv, tag, apiKeySecret, incomingRouting, ...connection } =
     state.connection || {};
   // The AI key never leaves the server; the app only learns whether AI is ready and the key's last characters.
@@ -609,7 +622,7 @@ function safeState(state) {
   const envFallback = Boolean(process.env.RESEND_API_KEY && process.env.RESEND_FROM_EMAIL);
   const effectiveFrom = emailKey && email.from ? email.from : envFallback ? process.env.RESEND_FROM_EMAIL : "";
   const gmail = state.gmail ? { address: state.gmail.address, aliases: state.gmail.aliases, from: state.gmail.from } : null;
-  return { ...state, gmail, gmailConfigured: Boolean(gmailClient()), connection: state.connection ? connection : null, ai: { ...ai, ready: Boolean(key || process.env.GROQ_API_KEY || process.env.OPENROUTER_API_KEY) }, email: { ...email, saved: Boolean(emailKey), envFallback, effectiveFrom } };
+  return { ...safe, unibox: { read: markers.read || [], starred }, gmail, gmailConfigured: Boolean(gmailClient()), connection: state.connection ? connection : null, ai: { ...ai, ready: Boolean(key || process.env.GROQ_API_KEY || process.env.OPENROUTER_API_KEY) }, email: { ...email, saved: Boolean(emailKey), envFallback, effectiveFrom } };
 }
 function activity(state, action, detail, leadId) {
   state.activity.unshift({
@@ -1583,13 +1596,14 @@ createServer(async (req, res) => {
     const store = { ws: null, user: null };
     if (url.pathname.startsWith("/api/") && !url.pathname.startsWith("/api/twilio/voice/")) {
       store.user = await sessionUser(req);
-      if (url.pathname === "/api/gmail/callback" && !store.user) {
+      if (["/api/gmail/callback", "/api/calendar/callback"].includes(url.pathname) && !store.user) {
         const key = url.searchParams.get("state") || "";
-        const pending = gmailAuthorizations.get(key);
-        if (pending && pending.expires > Date.now() && safeEqual(cookies(req).gmail_oauth || "", key)) {
+        const isCalendar = url.pathname === "/api/calendar/callback";
+        const pending = (isCalendar ? calendarAuthorizations : gmailAuthorizations).get(key);
+        if (pending && pending.expires > Date.now() && safeEqual(cookies(req)[isCalendar ? "calendar_oauth" : "gmail_oauth"] || "", key)) {
           const accounts = await readAccounts();
           // The person who started it: that company's manager, or a server admin who had it open.
-          store.user = accounts.users.find((user) => user.id === pending.user && (user.workspace === pending.ws ? user.role === "owner" : serverRank(user)) && (user.sessionVersion || 0) === pending.version) || null;
+          store.user = accounts.users.find((user) => user.id === pending.user && (user.workspace === pending.ws ? (isCalendar || user.role === "owner") : serverRank(user)) && (user.sessionVersion || 0) === pending.version) || null;
           if (store.user && store.user.workspace !== pending.ws) { store.ws = pending.ws; store.acting = true; }
         }
       }
@@ -1660,13 +1674,31 @@ async function route(req, res, url) {
       if (incoming?.leadId && !/^(STOP|STOPALL|UNSUBSCRIBE|CANCEL|END|QUIT)\s*$/i.test(incoming.body.trim())) await runTrigger("sms_received", incoming.leadId, { message: incoming.body }).catch((error) => console.error(`[open-dialer] Incoming text automation: ${error.message}`));
       return twiml(res, '<?xml version="1.0" encoding="UTF-8"?><Response></Response>');
     }
-    if (["/api/twilio/voice/incoming", "/api/twilio/voice/incoming-status", "/api/twilio/voice/incoming-result"].includes(url.pathname) && req.method === "POST") {
+    if (["/api/twilio/voice/incoming", "/api/twilio/voice/incoming-status", "/api/twilio/voice/incoming-result", "/api/twilio/voice/incoming-voicemail", "/api/twilio/voice/incoming-voicemail-end"].includes(url.pathname) && req.method === "POST") {
       const ws = url.searchParams.get("ws") || "";
       if (!ws || !safeEqual(url.searchParams.get("sig") || "", incomingSignature(ws))) return json(res, 403, { error: "Invalid incoming call route." });
       requestContext.getStore().ws = ws;
       const params = await getFormBody(req);
       const state = await readState();
       if (!state.connection || !validTwilioSignature(req, params, state.connection) || params.AccountSid !== state.connection.accountSid) return json(res, 403, { error: "Invalid Twilio signature." });
+      if (url.pathname.endsWith("incoming-voicemail-end")) return twiml(res, '<?xml version="1.0" encoding="UTF-8"?><Response><Hangup/></Response>');
+      if (url.pathname.endsWith("incoming-voicemail")) {
+        const recordingSid = String(params.RecordingSid || "");
+        const callSid = String(params.CallSid || "");
+        if (params.RecordingStatus !== "completed") return json(res, 200, { ok: true });
+        if (!/^RE[0-9a-f]{32}$/i.test(recordingSid) || !/^CA[0-9a-f]{32}$/i.test(callSid)) return json(res, 400, { error: "Invalid recording." });
+        await updateState((fresh) => {
+          const call = fresh.calls.find((item) => item.direction === "incoming" && item.sid === callSid);
+          if (!call) return false;
+          fresh.messages ||= [];
+          if (fresh.messages.some((item) => item.sid === recordingSid)) return false;
+          const from = call.callerNumber || "Unknown caller";
+          const campaign = fresh.messages.find((item) => item.channel !== "email" && item.campaign && phoneKey(item.from) === phoneKey(from))?.campaign || "";
+          fresh.messages.unshift({ sid: recordingSid, recordingSid, from, leadId: call.leadId || "", campaign, body: "Voicemail", at: new Date().toISOString(), mediaCount: 0, seconds: Math.max(0, Math.min(120, Number(params.RecordingDuration) || 0)) });
+          return true;
+        });
+        return json(res, 200, { ok: true });
+      }
       if (url.pathname === "/api/twilio/voice/incoming") {
         if (!features(state).incomingCalls) return json(res, 403, { error: "Incoming calls are switched off." });
         const sid = String(params.CallSid || "");
@@ -1695,7 +1727,15 @@ async function route(req, res, url) {
         const duration = Number(params.DialCallDuration || params.CallDuration || 0);
         if (duration > 0) call.seconds = Math.max(call.seconds || 0, duration);
       });
-      return url.pathname.endsWith("incoming-result") ? twiml(res, '<?xml version="1.0" encoding="UTF-8"?><Response></Response>') : json(res, 200, {});
+      if (url.pathname.endsWith("incoming-result")) {
+        if (["no-answer", "busy", "failed"].includes(status)) {
+          const callback = incomingUrl(req, ws, "incoming-voicemail").toString();
+          const end = incomingUrl(req, ws, "incoming-voicemail-end").toString();
+          return twiml(res, `<?xml version="1.0" encoding="UTF-8"?><Response><Say>Please leave a message after the tone.</Say><Record maxLength="120" playBeep="true" action="${escapeXml(end)}" method="POST" recordingStatusCallback="${escapeXml(callback)}" recordingStatusCallbackMethod="POST"/><Hangup/></Response>`);
+        }
+        return twiml(res, '<?xml version="1.0" encoding="UTF-8"?><Response></Response>');
+      }
+      return json(res, 200, {});
     }
     if (url.pathname === "/api/twilio/voice/connect" && req.method === "GET") {
       const leadId = url.searchParams.get("leadId");
@@ -1915,6 +1955,63 @@ async function route(req, res, url) {
     }
     if (url.pathname.startsWith("/api/") && !currentUser())
       return json(res, 401, { error: "Sign in to access this workspace." });
+    const calendarBlob = () => scopedBlob(`calendar-user:${currentUser().id}`);
+    if (url.pathname === "/api/calendar/start" && req.method === "POST") {
+      const client = gmailClient();
+      if (!client) return json(res, 409, { error: "A server admin must configure the Google app in Admin settings → Server first." });
+      const callback = new URL(gmailRedirect(req)); callback.pathname = "/api/calendar/callback"; callback.search = ""; callback.hash = "";
+      if ((callback.protocol !== "https:" && !(callback.protocol === "http:" && ["localhost", "127.0.0.1"].includes(callback.hostname))) || callback.host.toLowerCase() !== String(req.headers.host || "").toLowerCase()) return json(res, 400, { error: `Open Open Dialer at ${callback.origin} to connect Calendar.` });
+      const key = randomBytes(32).toString("base64url"); const verifier = randomBytes(32).toString("base64url");
+      for (const [old, pending] of calendarAuthorizations) if (pending.expires < Date.now()) calendarAuthorizations.delete(old);
+      calendarAuthorizations.set(key, { user: currentUser().id, ws: currentWorkspace(), version: currentUser().sessionVersion || 0, verifier, redirect: callback.toString(), expires: Date.now() + 600_000 });
+      res.setHeader("set-cookie", `calendar_oauth=${key}; HttpOnly; SameSite=Lax; Path=/api/calendar/callback; Max-Age=600${callback.protocol === "https:" ? "; Secure" : ""}`);
+      const auth = new URL("https://accounts.google.com/o/oauth2/v2/auth");
+      auth.search = new URLSearchParams({ client_id: client.id, redirect_uri: callback.toString(), response_type: "code", scope: "https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.calendarlist.readonly", access_type: "offline", prompt: "consent", state: key, code_challenge: createHash("sha256").update(verifier).digest("base64url"), code_challenge_method: "S256" }).toString();
+      return json(res, 200, { url: auth.toString() });
+    }
+    if (url.pathname === "/api/calendar/callback" && req.method === "GET") {
+      const key = url.searchParams.get("state") || ""; const pending = calendarAuthorizations.get(key); calendarAuthorizations.delete(key);
+      res.setHeader("set-cookie", "calendar_oauth=; HttpOnly; SameSite=Lax; Path=/api/calendar/callback; Max-Age=0");
+      if (!pending || pending.expires < Date.now() || pending.user !== currentUser().id || pending.ws !== currentWorkspace() || !safeEqual(cookies(req).calendar_oauth || "", key)) return json(res, 400, { error: "Calendar connection expired. Start again from Calendar." });
+      const code = url.searchParams.get("code"); const client = gmailClient();
+      if (!code || !client) return json(res, 400, { error: "Google authorization was cancelled or the Google app is unavailable." });
+      const response = await fetch("https://oauth2.googleapis.com/token", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ code, client_id: client.id, client_secret: client.secret, redirect_uri: pending.redirect, code_verifier: pending.verifier, grant_type: "authorization_code" }) });
+      const tokens = await response.json().catch(() => ({}));
+      const scopes = String(tokens.scope || "").split(/\s+/);
+      if (!response.ok || !tokens.refresh_token || !["https://www.googleapis.com/auth/calendar.events", "https://www.googleapis.com/auth/calendar.calendarlist.readonly"].every((scope) => scopes.includes(scope))) return json(res, 400, { error: "Google did not grant calendar access and offline access. Connect Calendar again." });
+      await writeBlob(calendarBlob(), { token: seal(tokens.refresh_token) });
+      res.writeHead(303, { location: "/calendar", "cache-control": "no-store", "referrer-policy": "no-referrer" }); return res.end();
+    }
+    if (url.pathname === "/api/calendar/connection" && req.method === "DELETE") { await writeBlob(calendarBlob(), null); return json(res, 200, { ok: true }); }
+    if (url.pathname === "/api/calendar" && req.method === "GET") {
+      const connection = await readBlob(calendarBlob());
+      if (!connection) { const redirect = new URL(gmailRedirect(req)); redirect.pathname = "/api/calendar/callback"; redirect.search = ""; redirect.hash = ""; return json(res, 200, { connected: false, configured: Boolean(gmailClient()), redirect: redirect.toString() }); }
+      const token = await gmailToken(connection.token).catch(() => { throw new Error("Google Calendar connection expired. Disconnect and reconnect it from Calendar."); });
+      const google = async (path) => { const response = await fetch(`https://www.googleapis.com/calendar/v3${path}`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(15000) }); const data = await response.json().catch(() => ({})); if (!response.ok) throw new Error(`Calendar: ${data.error?.message || response.status}`); return data; };
+      const calendars = []; let page = "";
+      do { const data = await google(`/users/me/calendarList?maxResults=250${page ? `&pageToken=${encodeURIComponent(page)}` : ""}`); calendars.push(...(data.items || []).filter((item) => ["owner", "writer", "reader"].includes(item.accessRole))); page = data.nextPageToken || ""; } while (page && calendars.length < 1000);
+      const from = url.searchParams.get("from") ? new Date(url.searchParams.get("from")) : new Date();
+      const to = url.searchParams.get("to") ? new Date(url.searchParams.get("to")) : new Date(from.getTime() + 31 * 86400000);
+      if (!Number.isFinite(from.getTime()) || !Number.isFinite(to.getTime()) || to <= from || to.getTime() - from.getTime() > 93 * 86400000) return json(res, 400, { error: "Choose a valid calendar range of up to 93 days." });
+      const events = [];
+      for (const calendar of calendars) { let eventPage = ""; do { const query = new URLSearchParams({ singleEvents: "true", orderBy: "startTime", timeMin: from.toISOString(), timeMax: to.toISOString(), maxResults: "250" }); if (eventPage) query.set("pageToken", eventPage); const data = await google(`/calendars/${encodeURIComponent(calendar.id)}/events?${query}`); events.push(...(data.items || []).filter((event) => event.status !== "cancelled" && event.start && event.end).map((event) => ({ id: event.id, calendarId: calendar.id, calendarName: calendar.summary, title: event.summary || "Untitled event", start: event.start, end: event.end, location: event.location || "", description: event.description || "", meetingLink: /^https:\/\//i.test(event.hangoutLink || "") ? event.hangoutLink : "" }))); eventPage = data.nextPageToken || ""; } while (eventPage && events.length < 5000); }
+      events.sort((a, b) => String(a.start?.dateTime || a.start?.date || "").localeCompare(String(b.start?.dateTime || b.start?.date || "")));
+      return json(res, 200, { connected: true, calendars: calendars.map((item) => ({ id: item.id, name: item.summary, writable: ["owner", "writer"].includes(item.accessRole), primary: Boolean(item.primary) })), events });
+    }
+    if (url.pathname === "/api/calendar/events" && req.method === "POST") {
+      const body = await getBody(req); const connection = await readBlob(calendarBlob());
+      if (!connection) return json(res, 409, { error: "Connect Google Calendar first." });
+      const title = cleanText(body.title, 200); const calendarId = cleanText(body.calendarId, 300); const start = new Date(body.start); const end = new Date(body.end);
+      if (!title || !calendarId || typeof body.start !== "string" || typeof body.end !== "string" || !Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime()) || end <= start || end.getTime() - start.getTime() > 7 * 86400000) return json(res, 400, { error: "Enter a title and a valid start and end time." });
+      const token = await gmailToken(connection.token).catch(() => { throw new Error("Google Calendar connection expired. Disconnect and reconnect it from Calendar."); });
+      const metadata = await fetch(`https://www.googleapis.com/calendar/v3/users/me/calendarList/${encodeURIComponent(calendarId)}`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(15000) });
+      const selected = await metadata.json().catch(() => ({}));
+      if (!metadata.ok || !["owner", "writer"].includes(selected.accessRole)) return json(res, 403, { error: "Choose a calendar you can edit." });
+      const response = await fetch(`https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events?sendUpdates=none`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ summary: title, description: cleanText(body.description, 2000), location: cleanText(body.location, 300), start: { dateTime: start.toISOString() }, end: { dateTime: end.toISOString() } }), signal: AbortSignal.timeout(15000) });
+      const event = await response.json().catch(() => ({}));
+      if (!response.ok) return json(res, 502, { error: `Calendar: ${event.error?.message || "Could not create the event."}` });
+      return json(res, 201, { id: event.id });
+    }
     // Things only a company's owner can change: calling setup, the team, imports, deleting and scripts.
     const ownerOnly = [
       ["POST", /^\/api\/twilio\/(validate|connection)$/], ["DELETE", /^\/api\/twilio\/connection$/], ["PATCH", /^\/api\/twilio\/connection$/], ["GET", /^\/api\/twilio\/account-check$/],
@@ -2171,9 +2268,11 @@ async function route(req, res, url) {
       });
       if (refused) return json(res, refused[0], { error: refused[1] });
       if (!result) return json(res, 404, { error: "That person isn't on your team." });
-      if (req.method === "DELETE")
+      if (req.method === "DELETE") {
         // Their leads go back to the owner's unassigned pile.
         await updateState((state) => { for (const lead of state.leads) if (lead.assignedTo === id) delete lead.assignedTo; });
+        await writeBlob(scopedBlob(`calendar-user:${id}`), null);
+      }
       const sent = token ? await (result.passwordHash ? sendReset(req, result, token) : sendInvite(req, result, token, currentUser().name, company)) : {};
       return json(res, 200, { user: publicUser(result), ...sent });
     }
@@ -3026,6 +3125,32 @@ async function route(req, res, url) {
         return changed;
       });
       return json(res, 200, { ok: true });
+    }
+    if (url.pathname === "/api/unibox/markers" && req.method === "PATCH") {
+      const body = await getBody(req);
+      if (!Array.isArray(body.ids) || body.ids.length > 5000 || !["read", "starred"].includes(body.marker) || typeof body.value !== "boolean") return json(res, 400, { error: "Invalid inbox update." });
+      const state = await readState();
+      const allowed = new Set((visibleState(state).messages || []).map((item) => body.marker === "starred" ? inboxStarKey(item) : item.sid));
+      if (!body.ids.every((id) => typeof id === "string" && allowed.has(id))) return json(res, 404, { error: "Message not found." });
+      await updateState((fresh) => {
+        fresh.uniboxByUser ||= {};
+        const user = fresh.uniboxByUser[currentUser().id] ||= { read: [], starred: [] };
+        const legacyStars = new Map((fresh.messages || []).map((item) => [item.sid, inboxStarKey(item)]));
+        const ids = new Set((user[body.marker] || []).map((id) => body.marker === "starred" ? legacyStars.get(id) || id : id));
+        for (const id of body.ids) body.value ? ids.add(id) : ids.delete(id);
+        user[body.marker] = [...ids];
+      });
+      return json(res, 200, { ok: true });
+    }
+    const incomingVoicemailAudio = url.pathname.match(/^\/api\/unibox\/voicemail\/(RE[0-9a-f]{32})$/i);
+    if (incomingVoicemailAudio && req.method === "GET") {
+      const state = await readState();
+      const message = (visibleState(state).messages || []).find((item) => item.recordingSid === incomingVoicemailAudio[1]);
+      if (!message || !state.connection) return json(res, 404, { error: "Voicemail not found." });
+      const response = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${state.connection.accountSid}/Recordings/${message.recordingSid}.mp3`, { headers: { authorization: twilioAuthHeader(state.connection) }, redirect: "error", signal: AbortSignal.timeout(15000) });
+      if (!response.ok) return json(res, 502, { error: "Could not load this voicemail from Twilio." });
+      res.writeHead(200, { "content-type": "audio/mpeg", "cache-control": "private, no-store", "x-content-type-options": "nosniff" });
+      return res.end(Buffer.from(await response.arrayBuffer()));
     }
     if (url.pathname === "/api/unibox/reply" && req.method === "POST") {
       const body = await getBody(req);
